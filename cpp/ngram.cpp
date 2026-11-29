@@ -26,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -729,6 +730,13 @@ struct Engine::Impl {
   bool WriteCache() const;
   bool FindCode(const std::string& code, uint32_t* first,
                 uint32_t* count) const;
+  // 2026-11-29 组句空键裁剪：码尾不完整音节裁到最后一个完整音节。
+  // 音节表 = 词表里单字词的码（万象六库覆盖全部音节）。裁剪在 Generate/
+  // GenerateCached 入口做，检查点/记忆键也随之用裁剪后的码。
+  void BuildSylls();
+  // 码的全部「可完整切分」前缀（降序，含整码）；首个 = 最长裁剪码。
+  std::vector<std::string> TrimPrefixes(const std::string& code) const;
+  std::unordered_set<std::string> sylls;
   // 组句 beam 核（冷路径与增量恢复共用；见下方定义处注释）
   std::vector<Sentence> GenerateCore(const std::string& code,
                                      const std::string& prev_tail,
@@ -930,6 +938,56 @@ bool Engine::Impl::BuildFromDicts() {
   return true;
 }
 
+// 音节表 = 词表里单字词的码；裁剪 = 码的最长可完整切分前缀（音节 DP）。
+// 例：`shij` → `shi`（j 是下一音节的首字母，不完整）；`jintiantianq` →
+// `jintiantian`；完整码原样返回。裁剪后组句只覆盖完整音节，显示端仍按
+// 满覆盖检查拒绝注入，前缀确认可用其 lead（句末音节数按裁剪后算）。
+void Engine::Impl::BuildSylls() {
+  sylls.clear();
+  const size_t nc = code_count();
+  const size_t nr = rec_count();
+  if (nc == 0) return;
+  const CodeMeta* cs = codes_data();
+  const LexRec* rs = recs_data();
+  const char* cp = code_pool_data();
+  const char* wp = word_pool_data();
+  for (size_t c = 0; c < nc; ++c) {
+    const CodeMeta& m = cs[c];
+    if (m.first >= nr) continue;
+    const size_t cnt = std::min<size_t>(m.count, nr - m.first);
+    for (size_t k = 0; k < cnt; ++k) {
+      const LexRec& r = rs[m.first + k];
+      if (r.word_len > 4) continue;   // 单字 ≤4 字节（CJK 3B）；先挡多字词
+      const std::string w(wp + r.word_off, r.word_len);
+      if (Utf8ToCodepoints(w).size() == 1) {
+        sylls.emplace(std::string(cp + m.off, m.len));
+        break;
+      }
+    }
+  }
+}
+
+std::vector<std::string> Engine::Impl::TrimPrefixes(
+    const std::string& code) const {
+  std::vector<std::string> out;
+  if (code.empty()) return out;
+  const size_t n = code.size();
+  std::vector<char> ok(n + 1, 0);
+  ok[0] = 1;
+  if (!sylls.empty()) {
+    for (size_t i = 0; i < n; ++i) {
+      if (!ok[i]) continue;
+      for (size_t l = 1; l <= 6 && i + l <= n; ++l) {
+        if (sylls.find(code.substr(i, l)) != sylls.end()) ok[i + l] = 1;
+      }
+    }
+  }
+  for (size_t i = n; i > 0; --i)
+    if (ok[i]) out.push_back(code.substr(0, i));
+  if (out.empty()) out.push_back(code);   // 无完整音节/无音节表：原码
+  return out;
+}
+
 bool Engine::Impl::WriteCache() const {
   if (cache_path.empty()) return false;
   CacheHeader h;
@@ -1053,6 +1111,7 @@ bool Engine::Load(const std::string& gram_path,
     // 首次构建后落缓存（安装器若已预构建则不会走到这里）
     impl_->WriteCache();
   }
+  impl_->BuildSylls();
   char buf[768];
   _snprintf_s(buf, sizeof(buf), _TRUNCATE,
               "gram=%s(%s units=%zu) lex=%s entries=%zu codes=%zu essay=%zu",
@@ -1421,13 +1480,34 @@ std::vector<Sentence> Engine::Impl::GenerateCore(
   return out;
 }
 
+// 组句空键裁剪开关（2026-11-29）：码尾不完整音节裁到最后一个完整音节。
+// A/B：RIME_LLM_NGRAM_TRIM=0 关闭（回旧「整码必须满覆盖」行为）。
+static bool NgramTrimOn() {
+  static const bool on = [] {
+    char buf[8];
+    size_t needed = 0;
+    if (getenv_s(&needed, buf, sizeof(buf), "RIME_LLM_NGRAM_TRIM") == 0 &&
+        needed > 0 && buf[0] == '0')
+      return false;
+    return true;
+  }();
+  return on;
+}
+
 std::vector<Sentence> Engine::Generate(const std::string& code,
                                        const std::string& context,
                                        const Params& p) {
   std::lock_guard<std::mutex> lock(impl_->mu);
   const std::string prev_tail = ContextTail(context, p.ctx_tail);
   int m_used = 0;
-  return impl_->GenerateCore(code, prev_tail, p, nullptr, &m_used);
+  if (!NgramTrimOn())
+    return impl_->GenerateCore(code, prev_tail, p, nullptr, &m_used);
+  std::vector<Sentence> out;
+  for (const std::string& c : impl_->TrimPrefixes(code)) {
+    out = impl_->GenerateCore(c, prev_tail, p, nullptr, &m_used);
+    if (!out.empty()) return out;
+  }
+  return out;
 }
 
 std::vector<Sentence> Engine::GenerateCached(const std::string& code,
@@ -1446,35 +1526,58 @@ std::vector<Sentence> Engine::GenerateCached(const std::string& code,
   std::lock_guard<std::mutex> lock(impl_->mu);
   const auto t0 = std::chrono::steady_clock::now();
   const std::string prev_tail = ContextTail(context, params.ctx_tail);
+  const bool trim = NgramTrimOn();
+  std::vector<std::string> prefixes =
+      trim ? impl_->TrimPrefixes(code) : std::vector<std::string>{code};
+  const std::string eff = prefixes.front();
 
   int m_used = 0;
   std::vector<Sentence> out;
-  if (k_incr_on) {
-    Session& sess = impl_->session;
-    // 同输入 memo：filter 重绘 / 同键多次刷新零成本返回。
-    if (sess.have_last && code == sess.last_code &&
-        prev_tail == sess.last_tail &&
-        ParamsEqual(sess.last_params, params)) {
+  Session* sess = k_incr_on ? &impl_->session : nullptr;
+  if (sess) {
+    // 同输入 memo：filter 重绘 / 同键多次刷新零成本返回（键 = 原始码）。
+    if (sess->have_last && code == sess->last_code &&
+        prev_tail == sess->last_tail &&
+        ParamsEqual(sess->last_params, params)) {
       ++impl_->incr_memo;
       impl_->incr_ms_last = 0.0;
-      impl_->incr_n_last = static_cast<int>(code.size());
+      impl_->incr_n_last = static_cast<int>(eff.size());
       impl_->incr_m_last = -2;
-      return sess.last_out;
+      return sess->last_out;
     }
-    out = impl_->GenerateCore(code, prev_tail, params, &sess, &m_used);
+  }
+  out = impl_->GenerateCore(eff, prev_tail, params, sess, &m_used);
+  // 裁剪回退：最长前缀无句（尾字母恰是单字母音节/低频音节）→ 依次试更短
+  // 的完整音节前缀（冷路径，不改检查点）。
+  if (out.empty() && prefixes.size() > 1) {
+    for (size_t k = 1; k < prefixes.size(); ++k) {
+      int m2 = 0;
+      out = impl_->GenerateCore(prefixes[k], prev_tail, params, nullptr, &m2);
+      if (!out.empty()) {
+        m_used = 0;
+        break;
+      }
+    }
+  }
+  if (sess) {
     if (m_used > 0) {
       ++impl_->incr_resume;
     } else {
       ++impl_->incr_fresh;
     }
+    // memo 键 = 原始码（同一原始码 → 同一输出；裁剪/回退已确定性）
+    sess->last_out = out;
+    sess->last_code = code;
+    sess->last_tail = prev_tail;
+    sess->last_params = params;
+    sess->have_last = true;
   } else {
-    out = impl_->GenerateCore(code, prev_tail, params, nullptr, &m_used);
     ++impl_->incr_fresh;
   }
   const auto t1 = std::chrono::steady_clock::now();
   impl_->incr_ms_last =
       std::chrono::duration<double, std::milli>(t1 - t0).count();
-  impl_->incr_n_last = static_cast<int>(code.size());
+  impl_->incr_n_last = static_cast<int>(eff.size());
   impl_->incr_m_last = m_used;
   return out;
 }

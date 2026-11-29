@@ -33,7 +33,7 @@
  *   --ce-dump F  : single production-shape context, dump per-candidate
  *                  CE1/2/3 + fused score + token ids per workload to F
  *                  (cross-model pruning A/B: ranking-preservation compare)
- *   model default: d:/gguf_models/Qwen3-0.6B-Base-Q4_K_M.gguf (bench default)
+ *   model default: d:/gguf_models/mnn-pocket-0.3b-base/MNN-Pocket-0.3B-Base-Q8_0.gguf (bench default)
  * Output: human blocks + one machine-readable [PROF] line per config.
  *
  * Build: cpp\build_prof_s2.bat (same cl line as bench_threads, build-mt libs).
@@ -71,7 +71,7 @@ static void out(const char *fmt, ...) {
   fflush(stdout);
 }
 
-static const char *kDefaultModel = "d:/gguf_models/Qwen3-0.6B-Base-Q4_K_M.gguf";
+static const char *kDefaultModel = "d:/gguf_models/mnn-pocket-0.3b-base/MNN-Pocket-0.3B-Base-Q8_0.gguf";
 static const int kCtxTokens = 20;   // production max_tokens default (ctx20)
 static const int kNCands = 6;       // production ce_budget default -> k=6
 static const float kLseSkipNat = 20.0f;  // rime_llm.cpp kLseSkipNat

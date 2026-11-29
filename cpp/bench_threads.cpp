@@ -33,7 +33,7 @@
  *
  * usage: bench_threads.exe [model_path] [--out FILE] [--trials N] [--cands K]
  *                          [--no-wait]
- *   model_path default: d:/gguf_models/Qwen3-0.6B-Base-Q4_K_M.gguf
+ *   model_path default: d:/gguf_models/mnn-pocket-0.3b-base/MNN-Pocket-0.3B-Base-Q8_0.gguf
  *   --cands K    candidate count for the timed segment (= max_candidates;
  *                default 6, clamped 1..32). Both GUIs pass the value the user
  *                currently has in the max_candidates box.
@@ -79,7 +79,7 @@ static void out(const char *fmt, ...) {
   fflush(stdout);
 }
 
-static const char *kDefaultModel = "d:/gguf_models/Qwen3-0.6B-Base-Q4_K_M.gguf";
+static const char *kDefaultModel = "d:/gguf_models/mnn-pocket-0.3b-base/MNN-Pocket-0.3B-Base-Q8_0.gguf";
 static const int kCtxTokens = 20;   // production max_tokens default (ctx20)
 static const int kNCands = 6;       // production max_candidates default
 static const int kMaxCands = 32;    // sanity cap for --cands

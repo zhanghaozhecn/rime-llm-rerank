@@ -1560,8 +1560,8 @@ _G.llm_prefix_gate = prefix_gate
 -- A/B：RIME_LLM_PREFIX_MODEL=0（禁用模型→回退 ce1）、
 -- RIME_LLM_PREFIX_TAU（覆盖 τ）、RIME_LLM_PREFIX_TABLOCK=0（关 ta 族黑名单）；
 -- 冒烟钩子 _G.llm_prefix_model / _G.llm_prefix_tau / _G.llm_prefix_tablock。
--- 模型文件缺 tau 时的兜底（2026-11-26 64 池窗重训后 τ；正常情况读 m.tau）
-local PREFIX_TAU_DEFAULT = 0.984372
+-- 模型文件缺 tau 时的兜底（2026-11-29 精度 99.0% 操作点；正常情况读 m.tau）
+local PREFIX_TAU_DEFAULT = 0.922
 -- ta 族：先验可论证的结构性同音歧义（他/它/她 只能靠语义定）。研究库
 -- 2026-11-25：40 触发 13 错（32.5%），真实用户域 8/10 = 80%；禁用后整体
 -- +0.07~0.08pp、user 域 +0.55pp，与模型叠加仍 +0.02~0.10pp。
@@ -2020,48 +2020,60 @@ return function(translation, env)
             and #code >= 4 and code:match("^[a-z]+$") then
         gen = ngram_make(env, code, context, prefix_text, seg_start, seg_end)
         if gen then
-            -- [整句词频归因]（2026-11-26）：显示句的组句词路径登记进环形表
-            -- （text+code 双键；words[].e 为该段码内的字节偏移）。processor
-            -- 在 commit 时按「段文本+段码」取回切词。cap 16 FIFO，同窗重复
-            -- 查询会重复登记——消费端从尾向头匹配即得最新。
-            local ring = _G.llm_gen_paths
-            if ring == nil then ring = {}; _G.llm_gen_paths = ring end
-            ring[#ring + 1] = { text = gen[1].text, code = code,
-                                words = gen[1].words }
-            if #ring > 16 then table.remove(ring, 1) end
-            -- 只注入/抑制显示的那一条（ngram 序第 1）；其余只供前缀概率。
-            -- 2026-11-24 真机报障（象/向/想 等整字从候选里消失）：旧实现把
-            -- top-20 全部文本都登记进 genset 参与抑制/去重，而显示端只留 1
-            -- 条——与组句 top-20 同名的引擎候选被整条删掉且无替代。
-            local merged, seen_t = {}, {}
-            genset = { [gen[1].text] = true }
-            seen_t[gen[1].text] = true
-            merged[1] = gen[1].cand
-            -- 组句候选 preedit（2026-11-28，只修显示）：组合区音节分隔。
-            -- 优先复用同 span 引擎候选的 preedit（含 preedit_format，与引擎
-            -- 显示一致）；没有则自建（仅分隔）。A/B 与冒烟钩子：
-            -- _G.llm_gen_preedit = false / RIME_LLM_GEN_PREEDIT=0 关闭。
-            if _G.llm_gen_preedit ~= false
-                    and os.getenv("RIME_LLM_GEN_PREEDIT") ~= "0"
-                    and gen[1].cand then
-                local pre = nil
-                for _, c in ipairs(all) do
-                    if c.start == seg_start and c._end == seg_end then
-                        local p = c.preedit
-                        if type(p) == "string" and p ~= "" then
-                            pre = p; break
+            -- 2026-11-29 裁剪：只把**满覆盖**的那条置顶显示；裁剪后的
+            -- partial 句只供前缀概率（lead / 句末音节数），不冒充满覆盖。
+            -- 2026-11-24 真机报障（象/向/想 等整字从候选里消失）：只注入
+            -- 显示的那 1 条，其余只供前缀概率。
+            local disp = nil
+            for _, it in ipairs(gen) do
+                local ws = it.words
+                if type(ws) == "table" and #ws > 0 then
+                    local cov, prev = true, 0
+                    for _, w in ipairs(ws) do
+                        if type(w.e) ~= "number" or w.e <= prev then
+                            cov = false; break
+                        end
+                        prev = w.e
+                    end
+                    if cov and prev == #code then disp = it; break end
+                end
+            end
+            if disp then
+                -- [整句词频归因]（2026-11-26）：显示句的组句词路径登记进
+                -- 环形表（text+code 双键；words[].e 为该段码内的字节偏移）。
+                local ring = _G.llm_gen_paths
+                if ring == nil then ring = {}; _G.llm_gen_paths = ring end
+                ring[#ring + 1] = { text = disp.text, code = code,
+                                    words = disp.words }
+                if #ring > 16 then table.remove(ring, 1) end
+                local merged, seen_t = {}, {}
+                genset = { [disp.text] = true }
+                seen_t[disp.text] = true
+                merged[1] = disp.cand
+                -- 组句候选 preedit（2026-11-28，只修显示）：组合区音节分隔。
+                -- _G.llm_gen_preedit = false / RIME_LLM_GEN_PREEDIT=0 关闭。
+                if _G.llm_gen_preedit ~= false
+                        and os.getenv("RIME_LLM_GEN_PREEDIT") ~= "0"
+                        and disp.cand then
+                    local pre = nil
+                    for _, c in ipairs(all) do
+                        if c.start == seg_start and c._end == seg_end then
+                            local p = c.preedit
+                            if type(p) == "string" and p ~= "" then
+                                pre = p; break
+                            end
                         end
                     end
+                    if not pre then pre = gen_preedit(env, code, disp.words) end
+                    if pre and pre ~= "" then
+                        pcall(function() disp.cand.preedit = pre end)
+                    end
                 end
-                if not pre then pre = gen_preedit(env, code, gen[1].words) end
-                if pre and pre ~= "" then
-                    pcall(function() gen[1].cand.preedit = pre end)
+                for _, c in ipairs(all) do
+                    if not seen_t[c.text] then merged[#merged + 1] = c end
                 end
+                all = merged
             end
-            for _, c in ipairs(all) do
-                if not seen_t[c.text] then merged[#merged + 1] = c end
-            end
-            all = merged
         end
     end
     -- 清掉上一轮快照，避免未重排/失败路径的陈旧窗口被 C 误引用。
