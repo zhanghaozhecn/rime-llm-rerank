@@ -289,10 +289,10 @@ local cfg = {
                               -- 概率序（2026-11-24 统一准入取代 2026-11-22
                               -- 满覆盖优先；2026-11-22 取代 two_code_sentence
                               -- 两码整句；旧键读取端兜底一次，保存/重建节剥除）
-    prefix_confirm   = false, -- 【已退役，2026-11-24 并入 ngram_group】前缀自动
-                              -- 确认的唯一信号源 = 组句 lead，故与组句同开关；
-                              -- 旧键读取端忽略、保存/重建节时剥除。
-                              -- _G.llm_prefix_confirm = _G.llm_ngram_group
+    prefix_confirm   = true,  -- 前缀自动确认（2026-11-30 恢复独立键）：缺省
+                              -- 跟随 ngram_group（旧方案不写 = 行为不变）；
+                              -- 显式 false = 只组句/句子 CE、不自动确认。
+                              -- 生效值 = ngram_group ∧ prefix_confirm
     ngram_group      = false, -- N-gram 组句候选（2026-11-23 整句模式第②段）：
                               -- 用万象 LTS `.gram` + 万象词库做词级 beam，生成
                               -- top-20 整句候选（显示 1 条、概率供前缀确认；
@@ -819,10 +819,8 @@ local function init_config(env)
     -- code_pattern 恒 '.{2,}'（2 码起参与重排），上方读取的方案节该行被
     -- 覆盖（手改 yaml 也不生效）；off 时方案节值生效
     if cfg.sentence_mode then cfg.code_pattern = '.{2,}' end
-    -- 前缀自动确认已并入 ngram_group（2026-11-24 用户定案）：确认信号完全
-    -- 来自组句 lead，没有组句就没有确认，故不保留独立开关。旧键
-    -- `llm_rerank/prefix_confirm` 读取端忽略、保存/重建节时剥除。
-    -- _G.llm_prefix_confirm 在下方按 ngram 门派生（含整句模式/简体门）。
+    -- 前缀自动确认（2026-11-30 恢复独立键）：缺省跟随 ngram_group（旧方案
+    -- 不写该键 → 行为不变）；显式 false = 只组句/句子 CE，不自动确认。
     -- N-gram 组句候选（2026-11-23 整句模式第②段）：开关 + 只需在整句模式。
     -- 组句词表 = 万象（简体）词库——只在方案输出简体时注入。
     -- 输出字形门（2026-11-23 晚修，与源码版同构）：旧判据只认
@@ -833,6 +831,8 @@ local function init_config(env)
     -- 存在时在注入点按开关当前状态再 gate。
     local ngg = sc:get_bool("llm_rerank/ngram_group")
     if ngg ~= nil then cfg.ngram_group = ngg end
+    local pfc = sc:get_bool("llm_rerank/prefix_confirm")
+    if pfc ~= nil then cfg.prefix_confirm = pfc end
     _G.llm_simplifier_option = sc:get_string("simplifier/option_name") or ""
     _G.llm_simplified_scheme = false
     local flist = sc:get_list("engine/filters")
@@ -855,9 +855,9 @@ local function init_config(env)
     end
     _G.llm_ngram_group = cfg.ngram_group and cfg.sentence_mode
                              and _G.llm_simplified_scheme
-    -- 前缀自动确认 = 组句同一开关（2026-11-24 用户定案）：确认信号只有
-    -- 组句 lead 一条来源；要前缀确认就必须有万象资产，所以并成一个开关。
-    _G.llm_prefix_confirm = _G.llm_ngram_group
+    -- 前缀自动确认 = 组句 ∧ prefix_confirm（2026-11-30 恢复独立键；缺键 =
+    -- 跟随组句，旧方案行为不变）。四模式：组句开关仍须有万象资产。
+    _G.llm_prefix_confirm = _G.llm_ngram_group and cfg.prefix_confirm ~= false
     _G.llm_debug_enabled = cfg.debug_fusion
     -- H 行（进程/方案配置起点）：按方案各写一次——分目录后每个方案的语料
     -- 文件需要自己的 H 行，切方案时不得跳过（旧 one-shot 只写首方案）
@@ -1561,7 +1561,7 @@ _G.llm_prefix_gate = prefix_gate
 -- RIME_LLM_PREFIX_TAU（覆盖 τ）、RIME_LLM_PREFIX_TABLOCK=0（关 ta 族黑名单）；
 -- 冒烟钩子 _G.llm_prefix_model / _G.llm_prefix_tau / _G.llm_prefix_tablock。
 -- 模型文件缺 tau 时的兜底（2026-11-29 精度 99.0% 操作点；正常情况读 m.tau）
-local PREFIX_TAU_DEFAULT = 0.922
+local PREFIX_TAU_DEFAULT = 0.903
 -- ta 族：先验可论证的结构性同音歧义（他/它/她 只能靠语义定）。研究库
 -- 2026-11-25：40 触发 13 错（32.5%），真实用户域 8/10 = 80%；禁用后整体
 -- +0.07~0.08pp、user 域 +0.55pp，与模型叠加仍 +0.02~0.10pp。
@@ -2014,6 +2014,12 @@ return function(translation, env)
     end
     local gen = nil
     local genset = nil   -- 只放"显示置顶"的那 1 条组句文本（2026-11-24 定案）
+    -- 句子 CE（2026-11-30，分支 B，只做显示）：_G.llm_sent_ce = false /
+    -- RIME_LLM_SENT_CE=0 关闭。关闭时行为与 2026-11-29 版逐字一致。
+    local sent_ce_on = _G.llm_sent_ce ~= false
+            and os.getenv("RIME_LLM_SENT_CE") ~= "0"
+    local sel_gen = nil   -- 实际置顶显示的组句项（满覆盖；CE 重排后可能变）
+    local gen_fulls = nil -- 满覆盖句列表（ngram 序，供 CE 选优）
     -- 2026-11-24 用户定案：无上文也要组句——前缀确认此时按"剩余项融合"
     -- 判定（见下方 freq_only），组句侧证据照常需要。
     if cfg.sentence_mode and _G.llm_ngram_group and simp_on and pattern_ok
@@ -2025,6 +2031,7 @@ return function(translation, env)
             -- 2026-11-24 真机报障（象/向/想 等整字从候选里消失）：只注入
             -- 显示的那 1 条，其余只供前缀概率。
             local disp = nil
+            local fulls = {}
             for _, it in ipairs(gen) do
                 local ws = it.words
                 if type(ws) == "table" and #ws > 0 then
@@ -2035,9 +2042,13 @@ return function(translation, env)
                         end
                         prev = w.e
                     end
-                    if cov and prev == #code then disp = it; break end
+                    if cov and prev == #code then
+                        fulls[#fulls + 1] = it
+                        if not disp then disp = it end
+                    end
                 end
             end
+            gen_fulls = fulls
             if disp then
                 -- [整句词频归因]（2026-11-26）：显示句的组句词路径登记进
                 -- 环形表（text+code 双键；words[].e 为该段码内的字节偏移）。
@@ -2048,8 +2059,11 @@ return function(translation, env)
                 if #ring > 16 then table.remove(ring, 1) end
                 local merged, seen_t = {}, {}
                 genset = { [disp.text] = true }
-                seen_t[disp.text] = true
+                -- 句子 CE 开启时**保留**同文本引擎候选（CE 可能换选另一句，
+                -- 换选后旧句的引擎候选不能跟着消失）——最终按文本去重。
+                if not sent_ce_on then seen_t[disp.text] = true end
                 merged[1] = disp.cand
+                sel_gen = disp
                 -- 组句候选 preedit（2026-11-28，只修显示）：组合区音节分隔。
                 -- _G.llm_gen_preedit = false / RIME_LLM_GEN_PREEDIT=0 关闭。
                 if _G.llm_gen_preedit ~= false
@@ -2343,7 +2357,17 @@ return function(translation, env)
             -- 快照只在同指纹重查时才用上；真机实测连续整句打字 LLM 结果
             -- 从未上屏（2026-11-23 修）。
             local okp, fp_r = pcall(llm.async_submit, context, submit,
-                                    true, {}, prefix_text)
+                                    true, {}, prefix_text,
+                                    (sent_ce_on and gen_fulls
+                                     and #gen_fulls >= 2) and
+                                    (function()
+                                        local t = {}
+                                        local cap = (#code >= 16) and 3 or 5
+                                        for i = 1, math.min(#gen_fulls, cap) do
+                                            t[i] = gen_fulls[i].text
+                                        end
+                                        return t
+                                    end)() or nil)
             if okp and fp_r then
                 if sent_on then
                     -- 整句模式：短预算同步等待（SENTENCE_WAIT_MS）。正常
@@ -2401,6 +2425,64 @@ return function(translation, env)
     if snap then
         ev_ms = snap.ev_ms or 0
         prep_flag = snap.prep and "1" or "0"
+    end
+
+    -- ═══ 句子 CE 显示重排（2026-11-30，分支 B）═══
+    -- 只在满覆盖组句里取 sum_ce 最小的一条置顶；确认链（prefix_gate /
+    -- pending confirm）一行不动。无 snap / 未算（超时、旧 DLL、非 sentence
+    -- 模式）→ 保持 ngram 序首选。A/B：_G.llm_sent_ce=false / RIME_LLM_SENT_CE=0。
+    if sent_ce_on and snap and snap.sent_ce and sel_gen
+            and gen_fulls and #gen_fulls >= 2 then
+        local sce = snap.sent_ce
+        local best, bv = nil, nil
+        for _, it in ipairs(gen_fulls) do
+            local v = sce[it.text]
+            if type(v) == "number" and v > 0 and (not bv or v < bv) then
+                best, bv = it, v
+            end
+        end
+        if best and best.text ~= sel_gen.text then
+            local old_text = sel_gen.text
+            local nc = _G.Candidate and
+                _G.Candidate("ngram_group", seg_start, seg_end, best.text, "")
+            if nc then
+                if _G.llm_gen_preedit ~= false
+                        and os.getenv("RIME_LLM_GEN_PREEDIT") ~= "0" then
+                    local pre = nil
+                    for _, c in ipairs(all) do
+                        if c.start == seg_start and c._end == seg_end then
+                            local p = c.preedit
+                            if type(p) == "string" and p ~= "" then
+                                pre = p; break
+                            end
+                        end
+                    end
+                    if not pre then pre = gen_preedit(env, code, best.words) end
+                    if pre and pre ~= "" then
+                        pcall(function() nc.preedit = pre end)
+                    end
+                end
+                best.cand = nc          -- 显示用这条（带 preedit）
+                if all[1] and genset and genset[sel_gen.text] then
+                    all[1] = nc
+                end
+                genset = { [best.text] = true }
+                local ring = _G.llm_gen_paths
+                if ring and #ring > 0 then
+                    ring[#ring] = { text = best.text, code = code,
+                                    words = best.words }
+                end
+                sel_gen = best
+                if dbg then
+                    dbg._sent_ce = { from = old_text, to = best.text,
+                                     sum = bv }
+                    live("G|" .. os.date("%H:%M:%S") .. "|sent_ce|" ..
+                         live_esc(code) .. "|" .. live_esc(old_text) ..
+                         ">" .. live_esc(best.text) .. "|" ..
+                         string.format("%.3f", bv))
+                end
+            end
+        end
     end
 
     -- 失败原因（用于 W skip）；snap 成功或 freq_only（无上文）时为空
@@ -2652,7 +2734,10 @@ return function(translation, env)
         -- （等长词与子词统一概率序）→ 窗外层1 序。三块输出与"匹配在前、
         -- 部分在后"不变量早已退役。组句文本不进窗口/评分，故层1 尾块必须
         -- 显式排除 genset（否则未评分的组句会以尾部身份重复出现）。
-        local best_gen = (gen and #gen > 0) and gen[1] or nil
+        -- 2026-11-30：sent_ce 开启时置顶 = CE 选优后的满覆盖句（sel_gen）；
+        -- 关闭时保持 ngram 序第 1（旧行为）。
+        local best_gen = sent_ce_on and sel_gen
+                or ((gen and #gen > 0) and gen[1] or nil)
         local out = {}
         if best_gen then out[#out + 1] = best_gen.cand end
         -- 显示序（2026-11-27 用户定案）：按**原生类型优先级**分层——
@@ -2831,7 +2916,8 @@ return function(translation, env)
             w_written = true
         end
         if sent_on then
-            if gen and gen[1] then yield(gen[1].cand) end
+            local fg = sent_ce_on and sel_gen or (gen and gen[1])
+            if fg then yield(fg.cand) end
             for _, e in ipairs(layer1) do
                 if not (genset and genset[e.c.text]) then yield(e.c) end
             end

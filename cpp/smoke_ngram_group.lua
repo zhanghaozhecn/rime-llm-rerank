@@ -29,6 +29,7 @@ llm.live_write = function(line) LIVE[#LIVE + 1] = line end
 
 local MODEL = "d:/gguf_models/Qwen3-0.6B-Base-Q4_K_M.gguf"
 llm.model_path = MODEL
+llm.n_threads = 14   -- 2026-11-30：句子 CE 场景需要进入 150ms 等待预算内
 llm.score("预热", { "x" })
 local t0 = os.clock()
 while not llm.is_ready() do
@@ -494,6 +495,39 @@ run(ec, "detianqi", { start = 0, _end = 8 })
 check("P2 同 span 引擎 preedit 优先复用",
       OUT[1] and OUT[1].preedit == "de tian qi",
       OUT[1] and tostring(OUT[1].preedit))
+
+-- ── S：句子 CE 显示重排（2026-11-30，分支 B）────────────────────────
+-- 两句都满覆盖；ngram 序第 1 = 长/差的「天气糟糕透顶」，CE 应选「天气很好」。
+do
+  local save_ctx = _G.llm_context_get
+  _G.llm_context_get = function()
+    return "今天天气很好，我想去一次", "com"
+  end
+  local save_wait = _G.llm_sentence_wait_ms
+  _G.llm_sentence_wait_ms = 5000
+  GEN = {
+    { text = "天气糟糕透顶", lead = "天气", lead_end = 6, score = -1,
+      words = { { w = "天气", e = 6 } } },
+    { text = "天气很好", lead = "天气", lead_end = 6, score = -2,
+      words = { { w = "天气", e = 6 } } },
+  }
+  local function ec2()
+    return { mkc("天气", 0, 6), mkc("天气很好", 0, 6), mkc("天气糟", 0, 4) }
+  end
+  _G.llm_sent_ce = true
+  run(ec2(), "tianqi", { start = 0, _end = 6 })
+  check("S1 句子 CE 选优置顶（短/自然句胜 ngram 序第 1）",
+        OUT[1] and OUT[1].text == "天气很好",
+        OUT[1] and tostring(OUT[1].text))
+  _G.llm_sent_ce = false
+  run(ec2(), "tianqi", { start = 0, _end = 6 })
+  check("S2 关闭时不重排（保持 ngram 序第 1）",
+        OUT[1] and OUT[1].text == "天气糟糕透顶",
+        OUT[1] and tostring(OUT[1].text))
+  _G.llm_sent_ce = nil
+  _G.llm_sentence_wait_ms = save_wait
+  _G.llm_context_get = save_ctx
+end
 
 _G.llm_context_get = saved_ctx_get
 

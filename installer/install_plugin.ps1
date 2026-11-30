@@ -313,10 +313,12 @@ $PARAM_DEFAULTS = [ordered]@{
   sentence_mode = $false; debug_fusion = $false
   ngram_group = $false   # 2026-11-23 第②段：N-gram 组句候选（2026-11-24 起含
                          # 前缀自动确认；勾选框在「触发条件」组）
+  prefix_confirm = $true # 2026-11-30 恢复独立键：缺省 true（旧方案不写该键 =
+                         # 跟随 ngram_group）；显式 false = 只组句不自动确认
 }
 $PARAM_INT_KEYS  = @("max_tokens","ce_budget","cpu_cores")
 $PARAM_DBL_KEYS  = @()
-$PARAM_BOOL_KEYS = @("sentence_mode","debug_fusion","ngram_group")
+$PARAM_BOOL_KEYS = @("sentence_mode","debug_fusion","ngram_group","prefix_confirm")
 # 字符串型参数（不做数值解析，原样写回；空串合法 = 总是匹配）
 $PARAM_STR_KEYS  = @("code_pattern")
 
@@ -376,6 +378,7 @@ function Update-LlmSection([string]$schemaPath, [hashtable]$p, [string]$modelPat
     "  cpu_cores: $($p.cpu_cores)",
     "  sentence_mode: $(if ($p.sentence_mode) { 'true' } else { 'false' })",
     "  ngram_group: $(if ($p.sentence_mode -and $p.ngram_group) { 'true' } else { 'false' })",
+    "  prefix_confirm: $(if ($p.sentence_mode -and $p.ngram_group -and $p.prefix_confirm) { 'true' } else { 'false' })",
     "  debug_fusion: $(if ($p.debug_fusion) { 'true' } else { 'false' })"
   )
   if ($modelPath) { $sec += "  model_path: " + (Convert-ToYamlPath $modelPath) }
@@ -442,6 +445,7 @@ function Get-LlmCfgLines([string]$modelPath, $prior, [bool]$enabled = $true) {
     "  cpu_cores: $($d.cpu_cores)",
     "  sentence_mode: $(if ($d.sentence_mode) { 'true' } else { 'false' })",
     "  ngram_group: $(if ($d.sentence_mode -and $d.ngram_group) { 'true' } else { 'false' })",
+    "  prefix_confirm: $(if ($d.sentence_mode -and $d.ngram_group -and $d.prefix_confirm) { 'true' } else { 'false' })",
     "  debug_fusion: $(if ($d.debug_fusion) { 'true' } else { 'false' })"
   )
   if ($modelPath) { $l += "  model_path: " + (Convert-ToYamlPath $modelPath) }
@@ -1138,6 +1142,7 @@ function Run-InstallerGui {
   $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 当前「候选数」个 3-token 候选的候选段延迟，预填充不计；`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n开启后编码匹配固定为 .{2,}（2 码起参与重排，输入框锁定）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
   $tipNgram = "N-gram 组句候选 ngram_group（默认关闭；只在整句模式开启、方案输出简体时生效）。`n用万象 LTS 语言模型 + 词库生成整句候选（top-20），候选窗只显示首选 1 条。`n**本开关同时包含「前缀自动确认」**（2026-11-24 合并：确认信号只有组句前导词一条来源）：`n组句前导词概率 ≥0.95、且该词就是窗口融合序第 1 名（span/文本一致；确认后剩余 ≥2 音节，`n单字前导词例外 ≥1）时，下一次按键/刷新自动把它选入组合区（截段重译剩余码，不上屏）；`n误确认按退格即可回退。无上文时按词频序判同一条规则。`n需要资产：用户文件夹\llm_ngram\wanxiang-lts-zh-hans.gram（约 391 MB）`n+ llm_ngram\dicts\（六个词库）；缺失时自动关闭（60 秒后重试），不影响其它功能。"
+  $tipMode = "模式（互斥单选；2026-11-30 定案）：`n· 字词：只对单个词做 LLM 3-token 重排（默认）。`n· 整句（基础）：满覆盖候选进评分窗，编码匹配固定 .{2,}。`n· 整句（ngram+LLM重排组句）：启用万象 N-gram 组句，组句候选按整句 CE 选优置顶；`n  不做前缀自动确认。`n· 整句（ngram+前缀自动选择）：在上一档基础上启用前缀自动确认。`nN-gram 两档需要万象资产（用户文件夹\llm_ngram\，约 421 MB）。"
   $tipDebug = "诊断日志：开启后每次重排都往用户文件夹的 llm_rerank\<方案> 子目录写`nrime_llm_debug.txt（逐候选 CE / 词频 / 词长与名次变化；语料/账本/词码对同目录，按方案隔离）。排障用，平时关闭。`n实时调试窗口：插件版随『复制文件』装到 Rime 用户文件夹`nllm_rerank\viewer\open_debug_window.bat；源码版走托盘「LLM 设置+调试」。"
   $tipSave = "把上面的参数写进选中方案的 llm_rerank 配置节（键名与 yaml 里相同），`n随后自动重新部署生效。`n方案还没接入（缺配置节 / 缺组件行 / 残留另一版组件行）时，`n本按钮会先剥净再补齐组件行 + 写入配置节（原「接入 LLM」已并入这里）。"
   $tipScheme = "配置就写在选中的方案文件里。下拉列出**用户文件夹** %APPDATA%\Rime 与`n**程序文件夹** <小狼毫目录>\data（预装方案，带「（程序）」后缀）两处的 *.schema.yaml；`n**打开下拉即重扫两处**（外部新增/删除方案后无需手动刷新），界面无改动时还会重读当前文件。`n预装方案在写入前会自动复制到用户文件夹（Rime 解析顺序：用户文件夹优先）。"
@@ -1298,66 +1303,69 @@ function Run-InstallerGui {
   $txtCodePat = Add-Ctl "TextBox" "" $g2 92 21 240 22
   $script:tip.SetToolTip($txtCodePat, $tipCodePat)
   Add-Help $g2 $tipCodePat (Help-X $g2) 23 | Out-Null
-  $chkTcs = Add-Ctl "CheckBox" "整句模式" $g2 14 54 260 22
-  $script:tip.SetToolTip($chkTcs, $tipTcs)
-  Add-Help $g2 $tipTcs (Help-X $g2) 55 | Out-Null
-  # N-gram 组句候选（2026-11-24 用户定案）：**前缀自动确认并入本开关**——
-  # 确认信号只有组句 lead 一条来源，要前缀确认就必须有万象资产，所以只保留
-  # 一个开关。只在整句模式勾选时显示（隐藏时行位保留，不重排后续控件）；
-  # 勾选时检测万象资产，缺失弹 YesNo 提示安装（选否自动取消勾选）。
-  $chkNgram = Add-Ctl "CheckBox" "N-gram 组句候选（含前缀自动确认）" $g2 14 84 320 22
-  $script:tip.SetToolTip($chkNgram, $tipNgram)
-  Add-Help $g2 $tipNgram (Help-X $g2) 85 | Out-Null
-  $chkNgram.Visible = $false
-  # 整句模式锁定编码匹配（2026-11-22 用户定案）：勾选 → 框固定 '.{2,}' 并
-  # 禁用；取消 → 恢复勾选前的值可编辑。$script:sentSuppress 抑制程序化赋值
-  # （读入路径）触发的本事件；真点击（含测试 BM_CLICK）才联动。
+  # 模式（2026-11-30 用户定案）：4 个互斥单选按钮（圆圈），取代旧
+  # 「整句模式 + N-gram 组句候选」两个复选框：
+  #   字词 / 整句（基础） / 整句（ngram+LLM重排组句） / 整句（ngram+前缀自动选择）
+  $rbWord   = Add-Ctl "RadioButton" "字词" $g2 14 54 90 22
+  $rbSent   = Add-Ctl "RadioButton" "整句（基础）" $g2 110 54 170 22
+  $rbNgram  = Add-Ctl "RadioButton" "整句（ngram+LLM重排组句）" $g2 14 84 270 22
+  $rbPrefix = Add-Ctl "RadioButton" "整句（ngram+前缀自动选择）" $g2 290 84 270 22
+  foreach ($rb in @($rbWord, $rbSent, $rbNgram, $rbPrefix)) {
+    $script:tip.SetToolTip($rb, $tipMode)
+  }
+  Add-Help $g2 $tipMode (Help-X $g2) 55 | Out-Null
   $script:patBeforeSent = $null
-  $script:sentSuppress = $false
-  # N-gram 勾选框的程序化赋值抑制（读入/回填不应触发"检测+提示"）
-  $script:ngramSuppress = $false
-  $chkTcs.add_CheckedChanged({
-    if ($script:sentSuppress) { return }
-    if ($chkTcs.Checked) {
+  $script:modeSuppress = $false
+  $rbWord.Checked = $true
+  # 模式切换：句子模式锁编码匹配；模式 2/3 需要万象资产（缺失询问安装，
+  # 未装则退回整句基础；下载成功由 workdone 的 download-ngram 分支回填）。
+  $script:onModeChanged = {
+    if ($script:modeSuppress) { return }
+    $m = if ($rbPrefix.Checked) { 3 } elseif ($rbNgram.Checked) { 2 }
+         elseif ($rbSent.Checked) { 1 } else { 0 }
+    if ($m -ge 1) {
       if ($script:patBeforeSent -eq $null -or $script:patBeforeSent -eq "") {
         $script:patBeforeSent = $txtCodePat.Text.Trim()
       }
       $txtCodePat.Text = ".{2,}"
       $txtCodePat.Enabled = $false
-      $chkNgram.Visible = $true
     } else {
       $txtCodePat.Enabled = $true
       if ($script:patBeforeSent) { $txtCodePat.Text = $script:patBeforeSent }
       $script:patBeforeSent = $null
-      # 关整句模式 → 隐藏并取消勾选（落盘恒 false，界面与文件一致）
-      $chkNgram.Visible = $false
-      $chkNgram.Checked = $false
+      return
     }
-  })
-  # N-gram 组句候选（2026-11-24 用户定案）：勾选时检测万象资产；缺失则询问
-  # 是否现在下载安装——**开关先回到关**，只有下载/解压/校验全部成功才显示开
-  # （见工作完成回调里的 action="download-ngram" 分支）。
-  $chkNgram.add_CheckedChanged({
-    if ($script:ngramSuppress) { return }
-    if (-not $chkNgram.Checked) { return }
+    if ($m -lt 2) { return }
     $st = Get-NgramAssets
     if ($st.ok) { return }
     $ans = [System.Windows.Forms.MessageBox]::Show(
-      (Format-NgramPrompt $st.why "是否现在下载安装（约 421 MB，来源 GitHub）？下载成功后开关才会显示为开。"),
+      (Format-NgramPrompt $st.why "是否现在下载安装（约 421 MB，来源 GitHub）？下载成功后该模式才会生效。"),
       "N-gram 组句资产未就绪", [System.Windows.Forms.MessageBoxButtons]::YesNo,
       [System.Windows.Forms.MessageBoxIcon]::Question)
-    # 无论选是选否，开关先回关（只有安装成功才显示开）
-    $script:ngramSuppress = $true
-    $chkNgram.Checked = $false
-    $script:ngramSuppress = $false
-    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) {
+      $script:modeSuppress = $true
+      $rbSent.Checked = $true
+      $script:modeSuppress = $false
+      return
+    }
     if (-not $script:WorkDone) {
       $lblParamStatus.Text = "已有操作在进行中，请等它完成后再装 N-gram 资产"
       $lblParamStatus.ForeColor = $colInfo
+      $script:modeSuppress = $true
+      $rbSent.Checked = $true
+      $script:modeSuppress = $false
       return
     }
+    $script:dlMode = $m
+    $script:modeSuppress = $true
+    $rbSent.Checked = $true
+    $script:modeSuppress = $false
     Start-Work "download-ngram" "" ""
-  })
+  }
+  $rbWord.add_CheckedChanged($script:onModeChanged)
+  $rbSent.add_CheckedChanged($script:onModeChanged)
+  $rbNgram.add_CheckedChanged($script:onModeChanged)
+  $rbPrefix.add_CheckedChanged($script:onModeChanged)
 
   # ── 推理规模 + 候选排序融合（一行）：标签列用同一个实测宽度 ──
   $lwP = 0
@@ -1436,11 +1444,15 @@ function Run-InstallerGui {
   }
   foreach ($k in $PARAM_STR_KEYS) { $paramEdits[$k].Text = [string]$PARAM_DEFAULTS[$k] }
   foreach ($k in $PARAM_INT_KEYS) { $paramEdits[$k].Text = [string]$PARAM_DEFAULTS[$k] }
-  $script:ngramSuppress = $true
-  $chkTcs.Checked = [bool]$PARAM_DEFAULTS["sentence_mode"]
-  $chkNgram.Checked = [bool]$PARAM_DEFAULTS["ngram_group"]
-  $chkNgram.Visible = [bool]$PARAM_DEFAULTS["sentence_mode"]
-  $script:ngramSuppress = $false
+  $script:modeSuppress = $true
+  $dm = if (-not [bool]$PARAM_DEFAULTS["sentence_mode"]) { 0 }
+        elseif (-not [bool]$PARAM_DEFAULTS["ngram_group"]) { 1 }
+        elseif ([bool]$PARAM_DEFAULTS["prefix_confirm"]) { 3 } else { 2 }
+  $rbWord.Checked = ($dm -eq 0)
+  $rbSent.Checked = ($dm -eq 1)
+  $rbNgram.Checked = ($dm -eq 2)
+  $rbPrefix.Checked = ($dm -eq 3)
+  $script:modeSuppress = $false
 
   # ── 模型路径下拉扫描 + 模型状态（与源码版同款：只扫用户文件夹与
   #    %USERPROFILE%\gguf_models，避免遍历整盘）──
@@ -1534,8 +1546,8 @@ function Run-InstallerGui {
       $parts += [string]$paramEdits[$k].Text.Trim()
     }
     $parts += [string]$chkEnabled.Checked
-    $parts += [string]$chkTcs.Checked
-    $parts += [string]$chkNgram.Checked
+    $parts += [string]$(if ($rbPrefix.Checked) { 3 } elseif ($rbNgram.Checked) { 2 }
+                        elseif ($rbSent.Checked) { 1 } else { 0 })
     $parts += [string]$chkDebug.Checked
     $parts += $cmbModel.Text.Trim()
     return ($parts -join "|")
@@ -1589,14 +1601,16 @@ function Run-InstallerGui {
     foreach ($k in $PARAM_STR_KEYS) { $paramEdits[$k].Text = [string]$v[$k] }
     # 整句模式锁定编码匹配显示（2026-11-22）：勾选 → 框固定 '.{2,}' 禁用；
     # 未勾选 → 方案值可编辑。suppress 抑制程序化赋值触发的联动事件。
-    $script:sentSuppress = $true
-    $script:ngramSuppress = $true
+    # 模式（2026-11-30）：sentence_mode + ngram_group + prefix_confirm → 四档
+    $script:modeSuppress = $true
+    $vm = if (-not [bool]$v.sentence_mode) { 0 }
+          elseif (-not [bool]$v.ngram_group) { 1 }
+          elseif ([bool]$v.prefix_confirm) { 3 } else { 2 }
+    $rbWord.Checked = ($vm -eq 0)
+    $rbSent.Checked = ($vm -eq 1)
+    $rbNgram.Checked = ($vm -eq 2)
+    $rbPrefix.Checked = ($vm -eq 3)
     $chkEnabled.Checked = $v.enabled
-    $chkTcs.Checked = [bool]$v.sentence_mode
-    # 前缀自动确认 / N-gram 组句（2026-11-24 并入同一开关）：值照读，
-    # 可见性跟随整句模式；旧 prefix_confirm 键忽略（保存时随重建节剥除）
-    $chkNgram.Checked = [bool]$v.ngram_group
-    $chkNgram.Visible = [bool]$v.sentence_mode
     $chkDebug.Checked = $v.debug_fusion
     if ($v.sentence_mode) {
       $script:patBeforeSent = [string]$v.code_pattern
@@ -1606,8 +1620,7 @@ function Run-InstallerGui {
       $script:patBeforeSent = $null
       $txtCodePat.Enabled = $true
     }
-    $script:sentSuppress = $false
-    $script:ngramSuppress = $false
+    $script:modeSuppress = $false
     # 模型路径：节里是正斜杠，显示统一反斜杠；未配置显示默认路径
     # （model_path 不在 $PARAM_*_KEYS 里——那是六个参数框的键集，故直接从节读）
     $mp = ""
@@ -1841,10 +1854,12 @@ function Run-InstallerGui {
       $p[$k] = $d
     }
     $p.enabled = $chkEnabled.Checked
-    $p.sentence_mode = $chkTcs.Checked
-    # N-gram 组句候选（2026-11-24，含前缀自动确认）：只在整句模式开启时落 true；
-    # 旧 prefix_confirm 键不再写（重建节即剥除）
-    $p.ngram_group = $chkTcs.Checked -and $chkNgram.Checked
+    # 模式（2026-11-30）：四档 → sentence_mode / ngram_group / prefix_confirm
+    $um = if ($rbPrefix.Checked) { 3 } elseif ($rbNgram.Checked) { 2 }
+          elseif ($rbSent.Checked) { 1 } else { 0 }
+    $p.sentence_mode = ($um -ge 1)
+    $p.ngram_group = ($um -ge 2)
+    $p.prefix_confirm = ($um -eq 3)
     $p.debug_fusion = $chkDebug.Checked
     # 整句模式锁定编码匹配（2026-11-22）：勾选时恒写 '.{2,}'——即使输入框
     # 被跨进程工具改过也以锁定值为准（输入框本身已禁用，此处为兜底）
@@ -2133,10 +2148,13 @@ function Run-InstallerGui {
       if ($act -eq "download-ngram") {
         $st2 = Get-NgramAssets
         if ($st2.ok) {
-          $script:ngramSuppress = $true
-          $chkNgram.Checked = $true
-          $script:ngramSuppress = $false
-          $doneMsg = "N-gram 组句资产安装完成——开关已打开，点『保存并生效』启用"
+          # 回填下载前选择的模式（2/3；2026-11-30 四模式）
+          $m2 = if ("$script:dlMode" -eq "2") { 2 } else { 3 }
+          $script:modeSuppress = $true
+          $rbNgram.Checked  = ($m2 -eq 2)
+          $rbPrefix.Checked = ($m2 -eq 3)
+          $script:modeSuppress = $false
+          $doneMsg = "N-gram 组句资产安装完成——模式已回填，点『保存并生效』启用"
         } else {
           $ngramBad = $true
           $doneMsg = "N-gram 资产下载完成但校验未通过：" + $st2.why

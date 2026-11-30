@@ -1698,8 +1698,10 @@ static bool score_full_batch(const std::vector<llama_token> & ctx_ids,
     // （与 score_batch Step 1 同一套 ensure_ctx_kv，2026-11-23 合并）
     float m0 = 0;
     double lse0 = 0;
+    auto q0 = std::chrono::high_resolution_clock::now();
     const float * cl = ensure_ctx_kv(ctx_ids, vs, m0, lse0);
     if (!cl) return false;  // ctx decode 失败：本轮回 nil，下次全流程兜底
+    auto q1 = std::chrono::high_resolution_clock::now();
 
     // 首 token CE（共享 ctx 末位 logits，须在候选 decode 之前算完）
     for (int i = 0; i < n; i++) {
@@ -1747,7 +1749,9 @@ static bool score_full_batch(const std::vector<llama_token> & ctx_ids,
         }
     }
     b.n_tokens = row;
+    auto q2 = std::chrono::high_resolution_clock::now();
     bool ok = llama_decode(g_ctx, b) == 0;
+    auto q3 = std::chrono::high_resolution_clock::now();
     if (ok) {
         for (int i = 0; i < n; i++) {
             int len = lens[i];
@@ -1769,6 +1773,15 @@ static bool score_full_batch(const std::vector<llama_token> & ctx_ids,
     // worker seq 清理（seq0 与 prep 保留，3-token 路径仍可命中）
     for (int i = 0; i < n; i++)
         llama_memory_seq_rm(mem0, i + 1, 0, -1);
+    if (getenv("RIME_LLM_SENT_DBG")) {
+        auto q4 = std::chrono::high_resolution_clock::now();
+        auto ms = [](auto a, auto b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        fprintf(stderr,
+                "sent_full rows=%d n=%d ctx=%.1f copy=%.1f dec=%.1f ce=%.1f\n",
+                total, n, ms(q0, q1), ms(q1, q2), ms(q2, q3), ms(q3, q4));
+    }
     return true;
 }
 
@@ -1901,6 +1914,9 @@ struct AsyncTask {
     // 子词（PM，部分覆盖候选）清单（2026-11-23）：整句模式才有；只做 token
     // 前缀复用评分（零 decode）与指纹绑定，不进评分窗
     std::vector<std::string> pm_texts;
+    // 句子 CE（2026-11-30，分支 B）：ngram 组句 top-5 的整句文本——与词级
+    // 评分共用同一 ctx prep，一次批 forward 算 sum_ce（仅显示用）
+    std::vector<std::string> sent_texts;
     std::chrono::steady_clock::time_point enq_at;
 };
 static AsyncTask g_async_task;
@@ -1914,6 +1930,10 @@ struct AsyncRes {
     std::vector<std::string> segs;
     std::vector<std::string> pm_texts;   // 子词文本（提交序）
     std::vector<double> pm_scores;       // 子词复用分（-1e10 = 无前缀匹配）
+    // 句子 CE（2026-11-30）：与 sent_texts 对齐的整句 sum_ce / ntok
+    std::vector<std::string> sent_texts;
+    std::vector<double> sent_sums;
+    std::vector<int> sent_ntok;
     bool prep_hit = false;
     bool ctx_anchored = false;           // 本窗评分垫了「。」锚（W flags=anchor）
     std::string ctx_used;
@@ -1924,7 +1944,8 @@ static AsyncRes g_async_result;
 static std::string async_fingerprint(const char * context,
                                      const std::vector<std::string> & cands,
                                      const std::vector<std::string> & pm,
-                                     const char * prefix = nullptr) {
+                                     const char * prefix = nullptr,
+                                     const std::vector<std::string> & sent = {}) {
     std::string fp = context ? context : "";
     // 已确认前缀（2026-11-23）：拼在上文后、候选前——确认前后上文相同但前缀
     // 不同，指纹必须区分（与 lua make_fp 同构，分隔符 \x1c）
@@ -1944,6 +1965,14 @@ static std::string async_fingerprint(const char * context,
         for (size_t i = 0; i < pm.size(); i++) {
             if (i) fp.push_back('\x1e');
             fp += pm[i];
+        }
+    }
+    // 句子 CE 清单（2026-11-30）：组句 top-5 文本参与 sum_ce，属同一快照
+    if (!sent.empty()) {
+        fp.push_back('\x1b');
+        for (size_t i = 0; i < sent.size(); i++) {
+            if (i) fp.push_back('\x1e');
+            fp += sent[i];
         }
     }
     return fp;
@@ -1993,6 +2022,19 @@ static void pack_async_result(lua_State * L, const AsyncRes & r) {
         lua_setfield(L, -2, r.pm_texts[i].c_str());
     }
     lua_setfield(L, -2, "pm");
+    // 句子 CE（2026-11-30）：text → sum_ce；ntok 另表（缺 = nil）
+    lua_createtable(L, 0, (int)r.sent_texts.size());
+    for (size_t i = 0; i < r.sent_texts.size() && i < r.sent_sums.size(); i++) {
+        lua_pushnumber(L, r.sent_sums[i]);
+        lua_setfield(L, -2, r.sent_texts[i].c_str());
+    }
+    lua_setfield(L, -2, "sent_ce");
+    lua_createtable(L, 0, (int)r.sent_texts.size());
+    for (size_t i = 0; i < r.sent_texts.size() && i < r.sent_ntok.size(); i++) {
+        lua_pushinteger(L, r.sent_ntok[i]);
+        lua_setfield(L, -2, r.sent_texts[i].c_str());
+    }
+    lua_setfield(L, -2, "sent_ntok");
     lua_pushboolean(L, r.prep_hit ? 1 : 0);
     lua_setfield(L, -2, "prep");
     lua_pushboolean(L, r.ctx_anchored ? 1 : 0);
@@ -2128,6 +2170,46 @@ static void async_worker_loop() {
                                 res.pm_scores);
                 res.pm_texts = task.pm_texts;
             }
+            // 句子 CE（2026-11-30，分支 B）：组句 top-5 整句 sum_ce。与词级
+            // 共用刚建好的 ctx prep（seq0），一次批 forward；只回传结果供
+            // 显示重排，不进词级评分窗。行数预算 90（≈16+ 码 p95 34 行的
+            // 2.6 倍余量）；超预算降级 top-3（ngram 序）。
+            if (!task.sent_texts.empty()) {
+                auto ts0 = std::chrono::high_resolution_clock::now();
+                std::vector<std::vector<llama_token>> sids;
+                sids.reserve(task.sent_texts.size());
+                int rows = 0;
+                for (auto & s : task.sent_texts) {
+                    auto ids = tokenize(s.c_str());
+                    if (ids.empty()) ids.push_back(0);
+                    rows += (int)ids.size();
+                    sids.push_back(std::move(ids));
+                }
+                constexpr int kSentRowBudget = 90;
+                if (rows > kSentRowBudget && sids.size() > 3) {
+                    sids.resize(3);                 // 降级 top-3
+                    rows = 0;
+                    for (auto & v : sids) rows += (int)v.size();
+                }
+                std::vector<double> sums;
+                std::vector<int> nt;
+                bool sok = false;
+                try {
+                    sok = score_full_batch(ctx_ids, sids, sums, nt, 48);
+                } catch (...) {
+                    log_msg("ERROR: exception in async score_full_batch");
+                }
+                if (sok) {
+                    for (size_t i = 0; i < sids.size(); i++) {
+                        res.sent_texts.push_back(task.sent_texts[i]);
+                        res.sent_sums.push_back(sums[i]);
+                        res.sent_ntok.push_back(nt[i]);
+                    }
+                }
+                auto ts1 = std::chrono::high_resolution_clock::now();
+                res.ev_ms += std::chrono::duration<double, std::milli>(
+                                 ts1 - ts0).count();
+            }
             res.valid = true;
             std::lock_guard<std::mutex> lk(g_async_mu);
             g_async_result = std::move(res);
@@ -2172,6 +2254,19 @@ static int lua_async_submit(lua_State * L) {
     }
     // 第 5 参（可选，2026-11-23）：组合区已确认前缀（完整追加，不参与上文截断）
     const char * prefix = luaL_optstring(L, 5, "");
+    // 第 6 参（可选，2026-11-30）：句子 CE 的组句文本表（≤5 条，ngram 序）。
+    // 与词级评分同任务、共用 ctx prep；仅显示重排用，不进评分窗。
+    std::vector<std::string> sent;
+    if (lua_istable(L, 6)) {
+        int sn = (int)luaL_len(L, 6);
+        if (sn > 5) sn = 5;
+        for (int i = 1; i <= sn; i++) {
+            lua_rawgeti(L, 6, i);
+            const char * s = lua_tostring(L, -1);
+            if (s && *s) sent.push_back(s);
+            lua_pop(L, 1);
+        }
+    }
     // 2026-11-24：空上文 + 非空前缀 = 有临时上文（确认过 phrase），任务成立
     // ——ctx_ids_with_prefix 会把前缀拼进 ctx（旧判据只看 context 会误拒，
     // 使"选一次 phrase 后就能算 CE"失效）。
@@ -2196,11 +2291,13 @@ static int lua_async_submit(lua_State * L) {
         g_async_task.valid = true;
         g_async_task.gen = gen;
         g_async_task.immediate = immediate != 0;
-        g_async_task.fingerprint = fp = async_fingerprint(context, cands, pm, prefix);
+        g_async_task.fingerprint = fp = async_fingerprint(context, cands, pm,
+                                                          prefix, sent);
         g_async_task.context = context;
         g_async_task.prefix = prefix ? prefix : "";
         g_async_task.cand_texts = std::move(cands);
         g_async_task.pm_texts = std::move(pm);
+        g_async_task.sent_texts = std::move(sent);
         g_async_task.enq_at = std::chrono::steady_clock::now();
     }
     g_async_cv.notify_all();
