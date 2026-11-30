@@ -12,8 +12,8 @@
 --   C  多字前导词「今天」一致 → 挂起 {text="今天"}
 --   D  方案无 simplifier（纯繁体输出）→ 运行期 gate 关闭，不注入
 --   F  组句文本与引擎候选重复 → 输出无重复条目
---   P  组句候选 preedit（2026-11-28）：P1 自建（词边界加分隔）/ P2 同 span
---      引擎 preedit 优先复用
+--   P  组句候选 preedit（2026-11-28；逐词复用 2026-11-30）：P1 自建（词边界
+--      加分隔）/ P2 逐词复用引擎 preedit / P3 缺词整体回退
 package.cpath = [[build/Release/?.dll]]
 
 local OUT = {}
@@ -473,11 +473,12 @@ end
 check("N4 组句关时不走 freq_only",
       _G.llm_pending_confirm == nil and saw_ctx_empty)
 
--- ── P：组句候选 preedit（音节分隔，2026-11-28）──────────────────────
--- P1 无同 span 引擎 preedit → 自建（词边界 + 词内 DP；冒烟无 syll 表 →
+-- ── P：组句候选 preedit（音节分隔，2026-11-28 / 逐词复用 2026-11-30）──
+-- P1 无逐词引擎 preedit → 自建（词边界 + 词内 DP；冒烟无 syll 表 →
 --    仅词边界，分隔符取 speller/delimiter 首字符）；
--- P2 有同 span 引擎候选 preedit → 原样复用（含 preedit_format，与引擎显示
---    一致）。
+-- P2 每个词都有同 span 引擎候选 → 逐词复用其 preedit（含 preedit_format，
+--    与引擎显示一致）再拼分隔符；
+-- P3 只有部分词命中 → 整体回退自建（不混拼）。
 GEN = gen5("的", 2, { "的天气很好", "的天气真热", "的天启", "的天气", "的天气啊" })
 for _, it in ipairs(GEN) do
   it.words = { { w = "的", e = 2 }, { w = "天气", e = 8 } }
@@ -487,13 +488,23 @@ run(engine_cands(), "detianqi", { start = 0, _end = 8 })
 check("P1 组句候选自建 preedit（词边界加分隔）",
       OUT[1] and OUT[1].preedit == "de tianqi",
       OUT[1] and tostring(OUT[1].preedit))
-local ec = engine_cands()
+local ec = { mkc("的", 0, 2), mkc("天气", 2, 8), mkc("的天气", 0, 8) }
 for _, c in ipairs(ec) do
-  if c.start == 0 and c._end == 8 then c.preedit = "de tian qi" end
+  if c.text == "的" then c.preedit = "de"
+  elseif c.text == "天气" then c.preedit = "tian qi"
+  end
 end
 run(ec, "detianqi", { start = 0, _end = 8 })
-check("P2 同 span 引擎 preedit 优先复用",
+check("P2 逐词复用引擎 preedit",
       OUT[1] and OUT[1].preedit == "de tian qi",
+      OUT[1] and tostring(OUT[1].preedit))
+local ec3 = { mkc("的", 0, 2), mkc("的天气", 0, 8) }
+for _, c in ipairs(ec3) do
+  if c.text == "的" then c.preedit = "de" end
+end
+run(ec3, "detianqi", { start = 0, _end = 8 })
+check("P3 缺一个词 → 回退自建（不混拼）",
+      OUT[1] and OUT[1].preedit == "de tianqi",
       OUT[1] and tostring(OUT[1].preedit))
 
 -- ── S：句子 CE 显示重排（2026-11-30，分支 B）────────────────────────

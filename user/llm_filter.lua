@@ -1084,6 +1084,50 @@ local function gen_preedit(env, code, words)
     return table.concat(out)
 end
 
+-- 逐词复用引擎候选的 preedit（2026-11-30）：每个组句词找「同文本 + 同 span」
+-- 的引擎候选，它的 preedit 由 ScriptSyllabifier::GetPreeditString 生成（音节
+-- 分隔 + translator/preedit_format 全已应用），按分隔符拼接即整句 preedit。
+-- 不再要求「整段同 span」——组句置顶句几乎不可能同时是引擎候选，旧实现长句
+-- 恒 miss 只剩词间空格；也只有复用这条路不依赖 syll_chars.tsv（安装包不带）。
+-- 任一词缺失 → nil，调用方回 gen_preedit。completion 候选的 preedit 只覆盖
+-- matching_code（已输入部分）= 正好本词 span，可复用。
+local function reuse_word_preedits(env, code, words, seg_start, all)
+    if not (words and #words > 0 and all and #all > 0) then return nil end
+    local idx = {}
+    for _, c in ipairs(all) do
+        local p, s, e = c.preedit, c.start, c._end
+        if type(p) == "string" and p ~= ""
+                and type(s) == "number" and type(e) == "number" then
+            idx[s .. ":" .. e .. ":" .. tostring(c.text)] = p
+        end
+    end
+    local delim = ""
+    if env and env.engine and env.engine.schema and env.engine.schema.config then
+        local sc = env.engine.schema.config
+        delim = sc:get_string("translator/delimiter")
+                or sc:get_string("speller/delimiter") or ""
+    end
+    local dc = (delim ~= "") and delim:sub(1, 1) or ""
+    local out = {}
+    local prev = 0
+    for _, w in ipairs(words) do
+        local we = tonumber(w.e) or 0
+        if we > prev and we <= #code then
+            local key = (seg_start + prev) .. ":" .. (seg_start + we)
+                        .. ":" .. tostring(w.w or "")
+            local p = idx[key]
+            if not p then return nil end
+            if #out > 0 and dc ~= "" and out[#out] ~= dc then
+                out[#out + 1] = dc
+            end
+            out[#out + 1] = p
+            prev = we
+        end
+    end
+    if #out == 0 or prev < #code then return nil end
+    return table.concat(out)
+end
+
 -- ── 联想/补全判定（2026-11-27 用户定案）──
 -- 原生 script_translator 对**词级补全**候选设 `type = "completion"`（词条码比
 -- 已输入长，如 fudandaxue → 复旦大学站）；精确匹配是 "phrase"/"user_phrase"/
@@ -2080,15 +2124,8 @@ return function(translation, env)
                 if _G.llm_gen_preedit ~= false
                         and os.getenv("RIME_LLM_GEN_PREEDIT") ~= "0"
                         and disp.cand then
-                    local pre = nil
-                    for _, c in ipairs(all) do
-                        if c.start == seg_start and c._end == seg_end then
-                            local p = c.preedit
-                            if type(p) == "string" and p ~= "" then
-                                pre = p; break
-                            end
-                        end
-                    end
+                    local pre = reuse_word_preedits(env, code, disp.words,
+                                                    seg_start, all)
                     if not pre then pre = gen_preedit(env, code, disp.words) end
                     if pre and pre ~= "" then
                         pcall(function() disp.cand.preedit = pre end)
@@ -2459,15 +2496,8 @@ return function(translation, env)
             if nc then
                 if _G.llm_gen_preedit ~= false
                         and os.getenv("RIME_LLM_GEN_PREEDIT") ~= "0" then
-                    local pre = nil
-                    for _, c in ipairs(all) do
-                        if c.start == seg_start and c._end == seg_end then
-                            local p = c.preedit
-                            if type(p) == "string" and p ~= "" then
-                                pre = p; break
-                            end
-                        end
-                    end
+                    local pre = reuse_word_preedits(env, code, best.words,
+                                                    seg_start, all)
                     if not pre then pre = gen_preedit(env, code, best.words) end
                     if pre and pre ~= "" then
                         pcall(function() nc.preedit = pre end)
