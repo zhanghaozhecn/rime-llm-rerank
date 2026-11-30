@@ -1678,10 +1678,12 @@ static bool score_full_batch(const std::vector<llama_token> & ctx_ids,
                              const std::vector<std::vector<llama_token>> & cands,
                              std::vector<double> & sum_out,
                              std::vector<int> & ntok_out,
-                             int max_tokens = 48) {
+                             int max_tokens = 48,
+                             std::vector<std::vector<double>> * tok_out = nullptr) {
     int n = (int)cands.size();
     sum_out.assign(n, 0.0);
     ntok_out.assign(n, 0);
+    if (tok_out) tok_out->assign(n, {});
     if (n == 0 || n > 5 || ctx_ids.empty()) return false;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_loaded.load() || !g_ctx) return false;
@@ -1706,8 +1708,10 @@ static bool score_full_batch(const std::vector<llama_token> & ctx_ids,
     // 首 token CE（共享 ctx 末位 logits，须在候选 decode 之前算完）
     for (int i = 0; i < n; i++) {
         if (!cands[i].empty()) {
-            sum_out[i] = ce_target(cl, cands[i][0], m0, lse0);
+            double c = ce_target(cl, cands[i][0], m0, lse0);
+            sum_out[i] = c;
             ntok_out[i] = 1;
+            if (tok_out) (*tok_out)[i].push_back(c);
         }
     }
     // ctx KV → 每个候选 seq（先清目的 seq：prep 命中路径不清整个 KV，
@@ -1760,8 +1764,10 @@ static bool score_full_batch(const std::vector<llama_token> & ctx_ids,
                 if (!l) { sum_out[i] = 1e10; break; }
                 float m; double lse;
                 logits_normalizer(l, vs, m, lse);
-                sum_out[i] += ce_target(l, cands[i][j], m, lse);
+                double c = ce_target(l, cands[i][j], m, lse);
+                sum_out[i] += c;
                 ntok_out[i] = j + 1;
+                if (tok_out) (*tok_out)[i].push_back(c);
             }
         }
     } else {
@@ -1934,6 +1940,10 @@ struct AsyncRes {
     std::vector<std::string> sent_texts;
     std::vector<double> sent_sums;
     std::vector<int> sent_ntok;
+    // 句子 CE 明细（协议 v8 T 行）：token 段显（'/' 分隔，同词列口径）与
+    // 逐 token 原始 CE（求和式用）
+    std::vector<std::string> sent_segs;
+    std::vector<std::vector<double>> sent_tok_ce;
     bool prep_hit = false;
     bool ctx_anchored = false;           // 本窗评分垫了「。」锚（W flags=anchor）
     std::string ctx_used;
@@ -2035,6 +2045,24 @@ static void pack_async_result(lua_State * L, const AsyncRes & r) {
         lua_setfield(L, -2, r.sent_texts[i].c_str());
     }
     lua_setfield(L, -2, "sent_ntok");
+    // 句子 CE 明细（协议 v8 T 行，2026-11-30）：text → token 段显（'/' 分隔）
+    lua_createtable(L, 0, (int)r.sent_texts.size());
+    for (size_t i = 0; i < r.sent_texts.size() && i < r.sent_segs.size(); i++) {
+        lua_pushstring(L, r.sent_segs[i].c_str());
+        lua_setfield(L, -2, r.sent_texts[i].c_str());
+    }
+    lua_setfield(L, -2, "sent_seg");
+    // text → { 逐 token 原始 CE }（求和式用；缺 = nil）
+    lua_createtable(L, 0, (int)r.sent_texts.size());
+    for (size_t i = 0; i < r.sent_texts.size() && i < r.sent_tok_ce.size(); i++) {
+        lua_createtable(L, (int)r.sent_tok_ce[i].size(), 0);
+        for (size_t j = 0; j < r.sent_tok_ce[i].size(); j++) {
+            lua_pushnumber(L, r.sent_tok_ce[i][j]);
+            lua_rawseti(L, -2, (int)j + 1);
+        }
+        lua_setfield(L, -2, r.sent_texts[i].c_str());
+    }
+    lua_setfield(L, -2, "sent_tokce");
     lua_pushboolean(L, r.prep_hit ? 1 : 0);
     lua_setfield(L, -2, "prep");
     lua_pushboolean(L, r.ctx_anchored ? 1 : 0);
@@ -2193,9 +2221,10 @@ static void async_worker_loop() {
                 }
                 std::vector<double> sums;
                 std::vector<int> nt;
+                std::vector<std::vector<double>> stok;   // 逐 token 原始 CE（T 行）
                 bool sok = false;
                 try {
-                    sok = score_full_batch(ctx_ids, sids, sums, nt, 48);
+                    sok = score_full_batch(ctx_ids, sids, sums, nt, 48, &stok);
                 } catch (...) {
                     log_msg("ERROR: exception in async score_full_batch");
                 }
@@ -2204,6 +2233,8 @@ static void async_worker_loop() {
                         res.sent_texts.push_back(task.sent_texts[i]);
                         res.sent_sums.push_back(sums[i]);
                         res.sent_ntok.push_back(nt[i]);
+                        res.sent_segs.push_back(token_seg_display(sids[i]));
+                        res.sent_tok_ce.push_back(std::move(stok[i]));
                     }
                 }
                 auto ts1 = std::chrono::high_resolution_clock::now();

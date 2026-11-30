@@ -40,6 +40,13 @@
                                                        freq_only = 无上文（非跳过）
    E|HH:MM:SS|word|eff0|eff1|tick0|tick1              commit 落账
    R|HH:MM:SS|reason                                  上文重置（编辑键等）
+   T|HH:MM:SS|code|seg|sum|ce_csv|sel                 句子 CE 行（v8, 2026-11-30）：
+                                                       L 后逐满覆盖组句一行；seg=token
+                                                       段显（'/' 分隔，同词列）；sum=整句
+                                                       CE 和；ce_csv=逐 token 原始 CE
+                                                       （逗号分隔，求和式用）；sel=1 =
+                                                       当前显示置顶的组句。独立区域三列：
+                                                       组句 / 总 CE / CE 求和式
 
  用法：
    pwsh -STA -File llm_debug_view.ps1            图形窗口（推荐用 open_debug_window.bat 启动）
@@ -121,10 +128,10 @@ $Y_CTX    = 58; $H_CTX = 42
 $Y_GRID   = 104; $H_GRID = 250
 $X_GRID   = 8;   $W_GRID = 1072  # 2026-11-17 合并流后右列腾出 → 网格占满全宽
 $Y_STREAM = 360; $H_STREAM = 188 # 合并流：网格下方（原 事件区 96 + 历史列并入）
-$Y_TYPE   = 554; $H_TYPE = 64   # 打字测试框（2026-11-16：在此输入即走本机 IME，免切窗口测试）
-$Y_FOOT   = 644       # 数据源一行灰注（公式行已删——公式体现在分数格内）
+$Y_SENT   = 554; $H_SENT = 196   # 句子 CE 区（2026-11-30：独立于词 CE；打字测试区取消）
+$Y_FOOT   = 758       # 数据源一行灰注（公式行已删——公式体现在分数格内）
 $CW = 1088      # ClientSize 宽
-$CH = 664       # ClientSize 高（2026-11-17 流列表换得的高度：原 640 + 24）
+$CH = 782       # ClientSize 高（2026-11-30：句子 CE 区替换打字测试框并加高）
 
 $form = [System.Windows.Forms.Form]::new()
 $form.Text = 'LLM 实时调试 — rime-llm-rerank（插件版）'
@@ -264,20 +271,34 @@ $stream.Add_DrawItem({
   $e.DrawFocusRectangle()
 })
 
-# 打字测试框（2026-11-16 用户定案）：在此输入即走本机 IME——组词/候选/
-# 上屏全程在本窗口内完成，逐候选数据实时刷新，免切窗口测试。
-# 标准多行 TextBox，TSF/IME 对其自动生效；事件栏下移腾位。
-$lblType = New-Lbl 8 ($Y_TYPE - 2) 460 16
-$lblType.ForeColor = [System.Drawing.Color]::Gray
-$lblType.Font = [System.Drawing.Font]::new('Segoe UI', 8)
-$lblType.Text = '打字测试（在此输入即走本机 IME，逐候选数据实时刷新）'
-$form.Controls.Add($lblType)
-$tbType = [System.Windows.Forms.TextBox]::new()
-$tbType.Location = [System.Drawing.Point]::new(8, $Y_TYPE + 18)
-$tbType.Size = [System.Drawing.Size]::new(1072, $H_TYPE)
-$tbType.Multiline = $true
-$tbType.ScrollBars = 'Vertical'
-$form.Controls.Add($tbType)
+# 句子 CE 区（2026-11-30 用户定案）：与词 CE 分开独立显示，只有三列——
+# Ngram 组句（token 段显，'/' 分隔，同词列口径）/ 总 CE / CE 求和式。
+# 数据 = 协议 v8 T 行（L 后逐句一条）；本窗无句子 CE（无上文 / 未算 /
+# 模式 4）时保持空表。打字测试框已按用户定案取消。
+$lblSent = New-Lbl 8 ($Y_SENT - 2) 700 16
+$lblSent.ForeColor = [System.Drawing.Color]::Gray
+$lblSent.Font = [System.Drawing.Font]::new('Segoe UI', 8)
+$lblSent.Text = '句子 CE（Ngram 组句 · 总 CE · CE 求和式）'
+$form.Controls.Add($lblSent)
+$sentGrid = [System.Windows.Forms.DataGridView]::new()
+$sentGrid.Location = [System.Drawing.Point]::new(8, ($Y_SENT + 16))
+$sentGrid.Size = [System.Drawing.Size]::new(1072, $H_SENT)
+$sentGrid.Font = [System.Drawing.Font]::new('Consolas', 9)
+$sentGrid.ReadOnly = $true
+$sentGrid.AllowUserToAddRows = $false
+$sentGrid.AllowUserToResizeRows = $false
+$sentGrid.RowHeadersVisible = $false
+$sentGrid.BackgroundColor = [System.Drawing.Color]::White
+$sentGrid.BorderStyle = 'FixedSingle'
+$sentGrid.CellBorderStyle = 'SingleHorizontal'
+$sentGrid.SelectionMode = 'FullRowSelect'
+$sentGrid.AutoSizeColumnsMode = 'None'
+$sentGrid.ColumnHeadersDefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::False
+foreach ($c in @(@('组句', 560), @('总 CE', 110), @('CE 求和式', 396))) {
+  $i = $sentGrid.Columns.Add($c[0], $c[0])
+  $sentGrid.Columns[$i].Width = $c[1]
+}
+$form.Controls.Add($sentGrid)
 
 # 公式行/列义行已删（2026-11-11 用户定案：计算过程直接写在分数格里，
 # 无需再对照底部公式）；只剩数据源一行灰注
@@ -292,6 +313,7 @@ function Update-Current {
     $script:lblInfo.Text = '—'
     $script:lblCtx.Text = '上文：—'
     $script:grid.Rows.Clear()
+    $script:sentGrid.Rows.Clear()
     return
   }
   $inv = $script:invList[$script:viewIdx]
@@ -347,6 +369,26 @@ function Update-Current {
     }
     $i++
   }
+  # 句子 CE 表（协议 v8 T 行，2026-11-30）：组句 / 总 CE / CE 求和式；
+  # sel=1（当前显示置顶的组句）加 ▶ 前缀并标绿。本窗无句子 CE 时给一行灰字。
+  $script:sentGrid.Rows.Clear()
+  if ($inv.sent -and $inv.sent.Count -gt 0) {
+    $si = 0
+    foreach ($sr in $inv.sent) {
+      $tag = $(if ($sr.sel) { '▶ ' } else { '' })
+      [void]$script:sentGrid.Rows.Add(($tag + $sr.seg), (Format-F1 $sr.sum),
+        (Get-CeSumExpr $sr.csv $sr.sum))
+      if ($sr.sel) {
+        $script:sentGrid.Rows[$si].DefaultCellStyle.ForeColor =
+          [System.Drawing.Color]::Green
+      }
+      $si++
+    }
+  } else {
+    [void]$script:sentGrid.Rows.Add('（本窗无句子 CE）', '—', '—')
+    $script:sentGrid.Rows[0].DefaultCellStyle.ForeColor =
+      [System.Drawing.Color]::Gray
+  }
 }
 
 # ── 分数格 = "得分=计算过程"（2026-11-11 用户定案）─────────────────────────
@@ -371,6 +413,20 @@ function Pad-L([string]$s, [int]$w) {
 function Get-WordText($r) {
   if ($r.seg) { return $r.seg }
   return $r.word
+}
+
+# 句子 CE 求和式（协议 v8 T 行第 5 字段 csv + 第 4 字段 sum）：
+#   "1.2 + 3.4 + 5.6 = 12.3"（逐 token 原始 CE，1 位小数，同词列口径）
+function Get-CeSumExpr([string]$csv, [double]$sum) {
+  $parts = @()
+  if ($csv) {
+    foreach ($x in ($csv -split ',')) {
+      $v = Get-Num $x
+      if ($null -ne $v) { $parts += (Format-F1 $v) }
+    }
+  }
+  if ($parts.Count -eq 0) { return (Format-F1 $sum) }
+  return (($parts -join ' + ') + ' = ' + (Format-F1 $sum))
 }
 
 # 词码对修正值（显示端折叠用，2026-11-21）：sdelta 为准，旧发送端无
@@ -539,7 +595,9 @@ function Handle-Line {
                 ctxused = $(if ($f.Count -gt 12) { $f[12] }
                             elseif ($f.Count -gt 11) { $f[11] } else { '' })
                 seq = $script:invSeq
-                rows = [System.Collections.Generic.List[object]]::new() }
+                rows = [System.Collections.Generic.List[object]]::new()
+                # 协议 v8：本窗句子 CE 行（T 行；无 = 空表）
+                sent = [System.Collections.Generic.List[object]]::new() }
       $script:invList.Add($inv)
       while ($script:invList.Count -gt 50) { $script:invList.RemoveAt(0) }
       $script:viewIdx = $script:invList.Count - 1
@@ -582,6 +640,21 @@ function Handle-Line {
             break
           }
         }
+      }
+    }
+    'T' {
+      # 协议 v8（2026-11-30）：句子 CE 行——T|time|code|seg|sum|ce_csv|sel。
+      # 挂在当前窗（最后一条 L）；sel=1 = 当前显示置顶的组句。
+      if ($f.Count -lt 5) { return }
+      if ($script:invList.Count -eq 0) { return }
+      $inv = $script:invList[$script:invList.Count - 1]
+      $sum = Get-Num $f[4]
+      if ($null -eq $sum) { return }
+      $inv.sent.Add(@{ seg = $f[3]; sum = $sum
+                       csv = $(if ($f.Count -gt 5) { $f[5] } else { '' })
+                       sel = ($f.Count -gt 6 -and $f[6] -eq '1') })
+      if (-not $script:paused -and $script:viewIdx -eq ($script:invList.Count - 1)) {
+        Update-Current
       }
     }
     'S' {
@@ -681,6 +754,7 @@ if ([Math]::Abs($script:DpiK - 1.0) -gt 0.001) {
   $lblFoot.Font = [System.Drawing.Font]::new('Segoe UI', [float](8 * $k))
   # 显式设过字体的控件要跟着缩（表单字体不覆盖它们）
   $grid.Font = [System.Drawing.Font]::new('Consolas', [float](9 * $k))
+  $sentGrid.Font = [System.Drawing.Font]::new('Consolas', [float](9 * $k))
   # 合并流 owner-draw 的行高 Scale 不会动，手动跟 k
   $stream.ItemHeight = [int][Math]::Ceiling(18 * $script:DpiK)
   $form.Scale([System.Drawing.SizeF]::new($k, $k))

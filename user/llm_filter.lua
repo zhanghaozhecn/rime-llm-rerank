@@ -2887,6 +2887,34 @@ return function(translation, env)
                 live_esc(ctx_src), live_esc(context),
                 tostring(_G.user_freq_tick), ev_ms, live_ready, #cands, prep,
                 ctxused))
+            -- 协议 v8（2026-11-30）：句子 CE 表（查看器独立区域三列：组句 /
+            -- 总 CE / CE 求和式）。行序 = 满覆盖组句 ngram 序；sel=1 = 当前
+            -- 显示置顶的组句。组句列 = token 段显（'/' 分隔，同词列口径）。
+            if sent_ce_on and snap and snap.sent_ce and gen_fulls then
+                local seen_s = {}
+                for _, it in ipairs(gen_fulls) do
+                    local v = snap.sent_ce[it.text]
+                    if type(v) == "number" and v > 0 and not seen_s[it.text] then
+                        seen_s[it.text] = true
+                        local segt = (snap.sent_seg and snap.sent_seg[it.text])
+                                or it.text
+                        local cs = snap.sent_tokce and snap.sent_tokce[it.text]
+                        local csv = ""
+                        if type(cs) == "table" then
+                            local parts = {}
+                            for _, x in ipairs(cs) do
+                                parts[#parts + 1] = string.format("%.3f", x)
+                            end
+                            csv = table.concat(parts, ",")
+                        end
+                        live(table.concat({
+                            "T", os.date("%H:%M:%S"), live_esc(code),
+                            live_esc(segt), string.format("%.3f", v), csv,
+                            (sel_gen and sel_gen.text == it.text) and "1" or "0"
+                        }, "|"))
+                    end
+                end
+            end
             local winset = {}
             for _, w in ipairs(l1win) do winset[w] = true end
             local emitted = 0
