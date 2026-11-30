@@ -83,6 +83,51 @@ $NGRAM_DICTS_URL = "https://github.com/amzxyz/RIME-LMDG/releases/download/dict-n
 $NGRAM_GRAM_EXPECTED_BYTES = 390786092   # LTS 资产精确体量（转正判据）
 $NGRAM_DICTS_MIN_BYTES = 10MB            # nightly 词库包体量浮动，只设下限
 $NGRAM_DICT_NAMES = @("zi", "jichu", "duoyin", "diming", "mingren", "yiren")
+# 万象引擎词典（2026-11-30 用户定案：万象词库与万象 ngram 必须配套）：
+# 无声调合并词库（69 MB）；装到用户文件夹根并把 luna_pinyin patch 到 wanxiang。
+$WXDICT_NAME = "wanxiang.dict.yaml"
+$WXDICT_URL = "https://github.com/zhanghaozhecn/rime-llm-ime/releases/download/wanxiang-dict-20261130/wanxiang.dict.yaml"
+$WXDICT_EXPECTED_BYTES = 69480838
+function Get-WxDictPath {
+  if ($env:RIME_LLM_WANXIANG_PATH) { return $env:RIME_LLM_WANXIANG_PATH }
+  return (Join-Path $RIME_USER $WXDICT_NAME)
+}
+function Get-WxDictMinBytes {
+  if ($env:RIME_LLM_WANXIANG_MIN_BYTES) { return [long]$env:RIME_LLM_WANXIANG_MIN_BYTES }
+  return $WXDICT_EXPECTED_BYTES
+}
+# 下载完成后给 luna_pinyin 打 patch: translator/dictionary: wanxiang
+# （与本机手工补丁同法；保留原文件内容，幂等）。
+function Set-WanxiangEngineDict {
+  $path = Join-Path $RIME_USER "luna_pinyin.custom.yaml"
+  $lines = New-Object System.Collections.Generic.List[string]
+  if (Test-Path -LiteralPath $path) {
+    foreach ($ln in @(Get-Content -LiteralPath $path -Encoding UTF8)) { $lines.Add($ln) }
+  }
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match '^(\s*)translator/dictionary:\s*(.*)$') {
+      if ($Matches[2].Trim(' ', "`t", '"', "'") -eq "wanxiang") { return $true }
+      $lines[$i] = $Matches[1] + "translator/dictionary: wanxiang"
+      Set-Content -LiteralPath $path -Value $lines -Encoding utf8
+      return $true
+    }
+  }
+  $p = -1
+  for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^patch:') { $p = $i } }
+  if ($p -ge 0) {
+    $end = $lines.Count
+    for ($i = $p + 1; $i -lt $lines.Count; $i++) {
+      if ($lines[$i] -match '^\S') { $end = $i; break }
+    }
+    $lines.Insert($end, "  translator/dictionary: wanxiang")
+  } else {
+    if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -ne "") { $lines.Add("") }
+    $lines.Add("patch:")
+    $lines.Add("  translator/dictionary: wanxiang")
+  }
+  Set-Content -LiteralPath $path -Value $lines -Encoding utf8
+  return $true
+}
 # 返回 @{ ok = $bool; why = "缺失原因（含路径，多行）" }
 # -Real：绕过测试钩子走真实检测（下载完成后的校验必须看真文件）
 function Get-NgramAssets {
@@ -120,11 +165,16 @@ function Get-NgramAssets {
               ($NGRAM_DICT_NAMES.Count - $miss.Count), $NGRAM_DICT_NAMES.Count,
               (Join-Path $ddir ($miss -join ", "))) }
   }
+  $wx = Get-WxDictPath
+  $wfi = Get-Item -LiteralPath $wx -ErrorAction SilentlyContinue
+  if (-not $wfi -or $wfi.Length -lt (Get-WxDictMinBytes)) {
+    return @{ ok = $false; why = "缺少万象引擎词典：$wx（约 69 MB）" }
+  }
   return @{ ok = $true; why = "" }
 }
 # N-gram 资产未就绪的统一提示文案（两版逐字一致；tail = 结尾问句）
 function Format-NgramPrompt([string]$why, [string]$tail) {
-  return ($why + "`n`n缺失时 N-gram 组句会自动关闭（60 秒后重试），不影响其它功能。`n可自动下载安装（万象 LTS 语言模型 + 词库），或把上面两项手动放到该目录。`n`n" + $tail)
+  return ($why + "`n`n缺失时 N-gram 组句会自动关闭（60 秒后重试），不影响其它功能。`n可自动下载安装（万象 LTS 语言模型 + 词库 + 万象引擎词典，并把 luna_pinyin 的词典 patch 成 wanxiang），或把上面各项手动放到对应目录。`n`n" + $tail)
 }
 
 function Find-WeaselDir {
@@ -874,6 +924,29 @@ function Download-NgramAction($Log) {
   }
   Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
   & $Log ("  词库就位: {0}（6/6，已删除 zip）" -f $ddir)
+
+  # ④ 万象引擎词典（2026-11-30 用户定案：词库与 ngram 必须配套）→ 转正 →
+  #    给 luna_pinyin 打 translator/dictionary: wanxiang 补丁（与本机手工同法）
+  $wx = Get-WxDictPath
+  $wxmin = Get-WxDictMinBytes
+  $wfi = Get-Item -LiteralPath $wx -ErrorAction SilentlyContinue
+  if (-not $wfi -or $wfi.Length -lt $wxmin) {
+    $wurl = if ($env:RIME_LLM_WANXIANG_URL) { $env:RIME_LLM_WANXIANG_URL } else { $WXDICT_URL }
+    $wtmp = $wx + ".download"
+    $wlen = Invoke-CurlResume $wurl $wtmp $WXDICT_EXPECTED_BYTES "万象引擎词典（约 69 MB）"
+    if ($wlen -lt $wxmin) {
+      throw ("万象引擎词典体量异常（{0} MB，应为约 69 MB）——分片已保留，重试可续传" -f
+             [Math]::Round($wlen / 1e6))
+    }
+    if (Test-Path -LiteralPath $wx) { Remove-Item -LiteralPath $wx -Force -ErrorAction SilentlyContinue }
+    Move-Item $wtmp $wx -Force
+    & $Log ("  万象引擎词典完成: {0} MB → {1}" -f [Math]::Round($wlen / 1e6), $wx)
+  } else {
+    & $Log "  万象引擎词典已就绪，跳过"
+  }
+  if (-not (Set-WanxiangEngineDict)) { throw "写 luna_pinyin 方案补丁失败" }
+  & $Log "  已写 luna_pinyin.custom.yaml: translator/dictionary: wanxiang（重新部署后生效）"
+
   $st = Get-NgramAssets -Real   # 校验必须看真文件（不走测试钩子）
   if (-not $st.ok) { throw ("安装后校验未通过：" + $st.why) }
   & $Log "完成。"

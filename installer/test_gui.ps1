@@ -939,6 +939,12 @@ engine:
   }
   $fakeZip = Join-Path $ngsrc "dicts.zip"
   Compress-Archive -Path (Join-Path $dsrc '*') -DestinationPath $fakeZip -Force
+  # 万象引擎词典（2026-11-30）：下载 + 写 luna_pinyin 补丁；沙箱用小文件
+  $fakeWx = Join-Path $ngsrc "wanxiang.dict.yaml"
+  Set-Content -LiteralPath $fakeWx -Value "name: wanxiang" -Encoding utf8
+  $env:RIME_LLM_WANXIANG_PATH = Join-Path $env:RIME_LLM_USER_DIR "wanxiang.dict.yaml"
+  $env:RIME_LLM_WANXIANG_URL = "file:///" + ($fakeWx -replace '\\', '/')
+  $env:RIME_LLM_WANXIANG_MIN_BYTES = "1"
   $env:RIME_LLM_NGRAM_PATH = Join-Path $ngroot "wanxiang-lts-zh-hans.gram"
   $env:RIME_LLM_NGRAM_DICT = Join-Path $ngroot "dicts"
   $env:RIME_LLM_NGRAM_URL = "file:///" + ($fakeGram -replace '\\', '/')
@@ -951,11 +957,18 @@ engine:
   $nmiss = @(@("zi", "jichu", "duoyin", "diming", "mingren", "yiren") |
             Where-Object { -not (Test-Path (Join-Path $env:RIME_LLM_NGRAM_DICT "$_.dict.yaml")) })
   Assert "六库解压就位" ($nmiss.Count -eq 0)
+  Assert "万象引擎词典落位" (Test-Path -LiteralPath $env:RIME_LLM_WANXIANG_PATH)
+  $cf = Join-Path $env:RIME_LLM_USER_DIR "luna_pinyin.custom.yaml"
+  $cfl = @(Get-Content -LiteralPath $cf -Encoding UTF8 -ErrorAction SilentlyContinue)
+  Assert "luna_pinyin.custom.yaml patch 到 wanxiang" `
+         (($cfl | Where-Object { $_ -match 'translator/dictionary:\s*wanxiang' }).Count -eq 1)
   Assert "词库包已删除" (-not (Test-Path (Join-Path $ngroot "dicts.zip")))
   $out2 = Run-Cli "download-ngram"
   Assert "二次执行幂等（已就绪跳过）" (($out2 -join "`n") -match '已就绪')
   foreach ($k in @("RIME_LLM_NGRAM_PATH", "RIME_LLM_NGRAM_DICT", "RIME_LLM_NGRAM_URL",
-                   "RIME_LLM_NGRAM_DICTS_URL", "RIME_LLM_NGRAM_DICTS_MIN_BYTES")) {
+                   "RIME_LLM_NGRAM_DICTS_URL", "RIME_LLM_NGRAM_DICTS_MIN_BYTES",
+                   "RIME_LLM_WANXIANG_PATH", "RIME_LLM_WANXIANG_URL",
+                   "RIME_LLM_WANXIANG_MIN_BYTES")) {
     Remove-Item "Env:$k" -ErrorAction SilentlyContinue
   }
 }

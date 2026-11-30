@@ -377,24 +377,26 @@ check("M7 多字确认", l == "今天", tostring(l))
 -- M8 窗口第 1 是短子词（不是证据词本身）→ 不确认
 l = gate(gsum({ { "的天气", 6, -1, "的天气" } }), mkc("的", 0, 2), 0, 8)
 check("M8 窗1 非证据词不确认", l == nil, tostring(l))
--- M9–M13 绝对置信度门（2026-11-25）：ce1 / 空上文 d / 1 字上文 / 关闭钩子
+-- M9–M13 绝对置信度门（2026-11-25；<4 字下限 2026-11-30 删除）：
+-- ce1 / 空上文（无 CE）/ 1~3 字上文（现按 ce1 正常判）
 local function ce1map(t, c1) return { [t] = { c1, nil, nil } } end
 local g1 = gsum({ { "的", 2, -1, "的天气" } })
 l = gate(g1, mkc("的", 0, 2), 0, 8, nil, ce1map("的", 5), 4)
 check("M9 ce1≤11 确认（4 字上文）", l == "的", tostring(l))
 l = gate(g1, mkc("的", 0, 2), 0, 8, nil, ce1map("的", 12), 4)
 check("M9b ce1>11 不确认", l == nil, tostring(l))
+-- 2026-11-30 用户定案：去掉「有效上文 <4 字一律不确认」——1/2/3 字照常过
+-- ce1/模型门（τ=0.903 下该下限是净损失，见 llm_filter.lua 门注释）。
 l = gate(g1, mkc("的", 0, 2), 0, 8, nil, ce1map("的", 5), 1)
-check("M10 有效上文 1 字不确认", l == nil, tostring(l))
--- 短上文下限（2026-11-25 实测，12,000 句）：<4 字一律不确认——
--- 空上文（无 CE，只靠 ngram 一条腿）d 再大也不确认
+check("M10 有效上文 1 字照常确认", l == "的", tostring(l))
+-- 空上文（无 CE）仍不确认：ce1 拿不到值
 local gd1 = gsum({ { "的", 2, -1, "的天气" }, { "得", 2, -11.5, "得天气" } })
 l = gate(gd1, mkc("的", 0, 2), 0, 8, nil, nil, 0)
-check("M11 空上文不确认", l == nil, tostring(l))
+check("M11 空上文（无 CE）不确认", l == nil, tostring(l))
 l = gate(g1, mkc("的", 0, 2), 0, 8, nil, ce1map("的", 5), 2)
-check("M11b 2 字上文不确认", l == nil, tostring(l))
+check("M11b 2 字上文照常确认", l == "的", tostring(l))
 l = gate(g1, mkc("的", 0, 2), 0, 8, nil, ce1map("的", 5), 3)
-check("M11c 3 字上文不确认", l == nil, tostring(l))
+check("M11c 3 字上文照常确认", l == "的", tostring(l))
 _G.llm_prefix_ce1 = 0
 l = gate(g1, mkc("的", 0, 2), 0, 8, nil, ce1map("的", 99), 1)
 _G.llm_prefix_ce1 = nil
@@ -411,7 +413,7 @@ _G.llm_pending_confirm = nil
 run({ mkc("的", 0, 2), mkc("得", 0, 2), mkc("的天气", 0, 8), mkc("得", 0, 2) },
     "detianqi", { start = 0, _end = 8 })
 pc = _G.llm_pending_confirm
-check("N 无上文不再自动确认（<4 字下限）", pc == nil,
+check("N 无上文不再自动确认（无 CE）", pc == nil,
       pc and tostring(pc.text) or "nil")
 local saw_freq, saw_ctx_empty, ctx_used_empty = false, false, false
 for _, ln in ipairs(LIVE) do
