@@ -2014,10 +2014,21 @@ return function(translation, env)
     end
     local gen = nil
     local genset = nil   -- 只放"显示置顶"的那 1 条组句文本（2026-11-24 定案）
-    -- 句子 CE（2026-11-30，分支 B，只做显示）：_G.llm_sent_ce = false /
-    -- RIME_LLM_SENT_CE=0 关闭。关闭时行为与 2026-11-29 版逐字一致。
-    local sent_ce_on = _G.llm_sent_ce ~= false
-            and os.getenv("RIME_LLM_SENT_CE") ~= "0"
+    -- 句子 CE（2026-11-30 用户定案）：开关**隐含在「LLM 重排组句」档**——
+    -- 句子 CE 的唯一用途就是重排组句。当前四模式里：
+    --   模式 3（组句 ∧ prefix_confirm=false）= 计算句子 CE 并选优置顶；
+    --   模式 4（组句 ∧ 前缀自动选择）= **不计算句子 CE**（显示仍 ngram 序首选）。
+    -- 合并功能验证通过前两档保持分开。显式覆盖：_G.llm_sent_ce（布尔）/
+    -- RIME_LLM_SENT_CE=1|0。
+    local sent_ce_on
+    if type(_G.llm_sent_ce) == "boolean" then
+        sent_ce_on = _G.llm_sent_ce
+    else
+        local _sce = os.getenv("RIME_LLM_SENT_CE")
+        if _sce == "1" then sent_ce_on = true
+        elseif _sce == "0" then sent_ce_on = false
+        else sent_ce_on = _G.llm_ngram_group and cfg.prefix_confirm == false end
+    end
     local sel_gen = nil   -- 实际置顶显示的组句项（满覆盖；CE 重排后可能变）
     local gen_fulls = nil -- 满覆盖句列表（ngram 序，供 CE 选优）
     -- 2026-11-24 用户定案：无上文也要组句——前缀确认此时按"剩余项融合"
