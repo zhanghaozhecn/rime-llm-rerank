@@ -44,9 +44,9 @@
                                                        L 后逐满覆盖组句一行；seg=token
                                                        段显（'/' 分隔，同词列）；sum=整句
                                                        CE 和；ce_csv=逐 token 原始 CE
-                                                       （逗号分隔，求和式用）；sel=1 =
-                                                       当前显示置顶的组句。独立区域三列：
-                                                       组句 / 总 CE / CE 求和式
+                                                       （逗号分隔）；sel=1 =
+                                                       当前显示置顶的组句。独立区域两列：
+                                                       组句 / CE（总 CE = 求和式）
 
  用法：
    pwsh -STA -File llm_debug_view.ps1            图形窗口（推荐用 open_debug_window.bat 启动）
@@ -271,14 +271,14 @@ $stream.Add_DrawItem({
   $e.DrawFocusRectangle()
 })
 
-# 句子 CE 区（2026-11-30 用户定案）：与词 CE 分开独立显示，只有三列——
-# Ngram 组句（token 段显，'/' 分隔，同词列口径）/ 总 CE / CE 求和式。
+# 句子 CE 区（2026-11-30 用户定案）：与词 CE 分开独立显示；2026-12-01 合并为
+# 两列——Ngram 组句（token 段显，'/' 分隔，同词列口径）/ CE（总 CE = 求和式）。
 # 数据 = 协议 v8 T 行（L 后逐句一条）；本窗无句子 CE（无上文 / 未算 /
 # 模式 4）时保持空表。打字测试框已按用户定案取消。
 $lblSent = New-Lbl 8 ($Y_SENT - 2) 700 16
 $lblSent.ForeColor = [System.Drawing.Color]::Gray
 $lblSent.Font = [System.Drawing.Font]::new('Segoe UI', 8)
-$lblSent.Text = '句子 CE（Ngram 组句 · 总 CE · CE 求和式）'
+$lblSent.Text = '句子 CE（Ngram 组句 · CE：总 CE = 求和式）'
 $form.Controls.Add($lblSent)
 $sentGrid = [System.Windows.Forms.DataGridView]::new()
 $sentGrid.Location = [System.Drawing.Point]::new(8, ($Y_SENT + 16))
@@ -294,7 +294,7 @@ $sentGrid.CellBorderStyle = 'SingleHorizontal'
 $sentGrid.SelectionMode = 'FullRowSelect'
 $sentGrid.AutoSizeColumnsMode = 'None'
 $sentGrid.ColumnHeadersDefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::False
-foreach ($c in @(@('组句', 560), @('总 CE', 110), @('CE 求和式', 396))) {
+foreach ($c in @(@('组句', 560), @('CE', 506))) {
   $i = $sentGrid.Columns.Add($c[0], $c[0])
   $sentGrid.Columns[$i].Width = $c[1]
 }
@@ -369,14 +369,15 @@ function Update-Current {
     }
     $i++
   }
-  # 句子 CE 表（协议 v8 T 行，2026-11-30）：组句 / 总 CE / CE 求和式；
-  # sel=1（当前显示置顶的组句）加 ▶ 前缀并标绿。本窗无句子 CE 时给一行灰字。
+  # 句子 CE 表（协议 v8 T 行，2026-11-30；2026-12-01 两列）：组句 / CE
+  # （总 CE = 求和式）；sel=1（当前显示置顶的组句）加 ▶ 前缀并标绿。
+  # 本窗无句子 CE 时给一行灰字。
   $script:sentGrid.Rows.Clear()
   if ($inv.sent -and $inv.sent.Count -gt 0) {
     $si = 0
     foreach ($sr in $inv.sent) {
       $tag = $(if ($sr.sel) { '▶ ' } else { '' })
-      [void]$script:sentGrid.Rows.Add(($tag + $sr.seg), (Format-F1 $sr.sum),
+      [void]$script:sentGrid.Rows.Add(($tag + $sr.seg),
         (Get-CeSumExpr $sr.csv $sr.sum))
       if ($sr.sel) {
         $script:sentGrid.Rows[$si].DefaultCellStyle.ForeColor =
@@ -385,7 +386,7 @@ function Update-Current {
       $si++
     }
   } else {
-    [void]$script:sentGrid.Rows.Add('（本窗无句子 CE）', '—', '—')
+    [void]$script:sentGrid.Rows.Add('（本窗无句子 CE）', '—')
     $script:sentGrid.Rows[0].DefaultCellStyle.ForeColor =
       [System.Drawing.Color]::Gray
   }
@@ -415,8 +416,8 @@ function Get-WordText($r) {
   return $r.word
 }
 
-# 句子 CE 求和式（协议 v8 T 行第 5 字段 csv + 第 4 字段 sum）：
-#   "1.2 + 3.4 + 5.6 = 12.3"（逐 token 原始 CE，1 位小数，同词列口径）
+# 句子 CE 列内容（协议 v8 T 行第 4 字段 sum + 第 5 字段 csv）：
+#   "12.3 = 1.2 + 3.4 + 5.6"（左 = 总 CE，右 = 逐 token 原始 CE，1 位小数）
 function Get-CeSumExpr([string]$csv, [double]$sum) {
   $parts = @()
   if ($csv) {
@@ -426,7 +427,7 @@ function Get-CeSumExpr([string]$csv, [double]$sum) {
     }
   }
   if ($parts.Count -eq 0) { return (Format-F1 $sum) }
-  return (($parts -join ' + ') + ' = ' + (Format-F1 $sum))
+  return ((Format-F1 $sum) + ' = ' + ($parts -join ' + '))
 }
 
 # 词码对修正值（显示端折叠用，2026-11-21）：sdelta 为准，旧发送端无

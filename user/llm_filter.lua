@@ -2918,7 +2918,10 @@ return function(translation, env)
                                      and #gen_fulls >= 2) and
                                     (function()
                                         local t = {}
-                                        local cap = (#code >= 16) and 3 or 5
+                                        -- 固定 3 句（2026-12-01 用户定案）：4 音节
+                                        -- 以下不启动 ngram 组句，旧「短码 5 句」
+                                        -- 窗口极短；3 句也可能 ~80ms，统一 3 句。
+                                        local cap = 3
                                         for i = 1, math.min(#gen_fulls, cap) do
                                             t[i] = gen_fulls[i].text
                                         end
