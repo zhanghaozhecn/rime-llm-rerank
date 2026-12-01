@@ -2921,6 +2921,10 @@ rime_llm::ngram::Params ngram_parse_params(lua_State *L, int idx) {
     p.rear_penalty = ngram_opt_num(L, idx, "rear_penalty", p.rear_penalty);
     p.min_weight = ngram_opt_num(L, idx, "min_weight", p.min_weight);
     p.max_edges = (int)ngram_opt_num(L, idx, "max_edges", p.max_edges);
+    p.max_edges_abbrev =
+        (int)ngram_opt_num(L, idx, "max_edges_abbrev", p.max_edges_abbrev);
+    p.min_syllables =
+        (int)ngram_opt_num(L, idx, "min_syllables", p.min_syllables);
   }
   return p;
 }

@@ -11,8 +11,8 @@
 //
 // `.gram` 格式：`Rime::Grammar/1.0` 单 trie（44B 头 + Darts 双数组）与
 // `Rime::DartsGrammar/3` 分区格式（研究库 eval/lib/wxgram.py 的 C++ 复刻）。
-#ifndef RIME_LLM_NGRAM_H_
-#define RIME_LLM_NGRAM_H_
+#ifndef RIME_LLM_NGRAM_GEAR_H_
+#define RIME_LLM_NGRAM_GEAR_H_
 
 #include <string>
 #include <vector>
@@ -33,6 +33,13 @@ struct Params {
   double rear_penalty = -18.0;
   double min_weight = 10.0;                 // 格的边词频下限
   int max_edges = 0;                        // 每个码位最多取多少条边（按词频降序；0=不限）
+  // 2026-11-30：含简拼的 span 候选上限（青简口径 20；首字母会命中几十个字，
+  // 靠语言模型在路径层消歧）。0 = 沿用 max_edges。
+  int max_edges_abbrev = 20;
+  // 启动条件：整码音节数 < 该值时不出句（0 = 不设门）。字节数在简拼/混合
+  // 下不是音节单位，必须按音节格计；生产 = 3（1–2 音节时句子就是词，
+  // 交给引擎候选 + CE/用户词频融合）。
+  int min_syllables = 0;
 };
 
 // 一个句子候选：text = 整句文本；words = 分词（word + 该词结束的 code 偏移）
@@ -81,6 +88,11 @@ class Engine {
                                        const std::string& context,
                                        const Params& params);
 
+#ifdef NGRAM_DBG
+  // 调试：按词文本找音节 ID 序列（仅本地 harness，生产不编译）。
+  std::vector<uint16_t> DebugWordIds(const std::string& word) const;
+#endif
+
  private:
   struct Impl;
   Impl* impl_;
@@ -92,4 +104,4 @@ std::string NormalizeReading(const std::string& code);
 }  // namespace ngram
 }  // namespace rime_llm
 
-#endif  // RIME_LLM_NGRAM_H_
+#endif  // RIME_LLM_NGRAM_GEAR_H_

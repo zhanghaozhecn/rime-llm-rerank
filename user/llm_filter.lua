@@ -295,6 +295,9 @@ local cfg = {
                               -- 跟随 ngram_group（旧方案不写 = 行为不变）；
                               -- 显式 false = 只组句/句子 CE、不自动确认。
                               -- 生效值 = ngram_group ∧ prefix_confirm
+    prefix_dyn       = false, -- 2026-12-01 候选侧动态前缀：确认目标由窗口候选
+                              -- 与组句前缀质量共同决定（59 特征门），
+                              -- 决策 = q≥τ 里取最长。默认关（A/B）。
     ngram_group      = false, -- N-gram 组句候选（2026-11-23 整句模式第②段）：
                               -- 用万象 LTS `.gram` + 万象词库做词级 beam，生成
                               -- top-20 整句候选（显示 1 条、概率供前缀确认；
@@ -835,6 +838,9 @@ local function init_config(env)
     if ngg ~= nil then cfg.ngram_group = ngg end
     local pfc = sc:get_bool("llm_rerank/prefix_confirm")
     if pfc ~= nil then cfg.prefix_confirm = pfc end
+    -- 2026-12-01：候选侧动态前缀（默认关；开 = 取代旧 lead 门）
+    local pdy = sc:get_bool("llm_rerank/prefix_dyn")
+    if pdy ~= nil then cfg.prefix_dyn = pdy end
     _G.llm_simplifier_option = sc:get_string("simplifier/option_name") or ""
     _G.llm_simplified_scheme = false
     local flist = sc:get_list("engine/filters")
@@ -860,6 +866,9 @@ local function init_config(env)
     -- 前缀自动确认 = 组句 ∧ prefix_confirm（2026-11-30 恢复独立键；缺键 =
     -- 跟随组句，旧方案行为不变）。四模式：组句开关仍须有万象资产。
     _G.llm_prefix_confirm = _G.llm_ngram_group and cfg.prefix_confirm ~= false
+    -- 2026-12-01：动态前缀开关（方案键或环境变量强制）
+    _G.llm_prefix_dyn = cfg.prefix_dyn == true
+            or os.getenv("RIME_LLM_PREFIX_DYN") == "1"
     _G.llm_debug_enabled = cfg.debug_fusion
     -- H 行（进程/方案配置起点）：按方案各写一次——分目录后每个方案的语料
     -- 文件需要自己的 H 行，切方案时不得跳过（旧 one-shot 只写首方案）
@@ -1161,6 +1170,22 @@ local function cand_is_completion(c)
     return false
 end
 
+-- 原生组句候选（type="sentence"；grammar 组件启用后 script_translator 自带）。
+-- 唯一化/简化包装同样剥真身判（与 cand_is_completion 同口径）。
+local function cand_is_sentence(c)
+    local t = c.type
+    if type(t) ~= "string" then return false end
+    if t == "sentence" then return true end
+    if t ~= "uniquified" and t ~= "shadow" then return false end
+    local ok, gs = pcall(function() return c:get_genuines() end)
+    if ok and type(gs) == "table" then
+        for _, g in ipairs(gs) do
+            if g.type == "sentence" then return true end
+        end
+    end
+    return false
+end
+
 -- 联想候选在列表中的 1 基位次（≤20、逗号分隔；W 行 v9 类标用）
 local function comp_positions(list, cmap)
     if not cmap then return "" end
@@ -1367,7 +1392,8 @@ local NGRAM_FILES = { "zi", "jichu", "duoyin", "diming", "mingren", "yiren" }
 -- top-20 softmax 概率质量；beam 本来就探索 32，只是输出截断不同（实测
 -- 4.0 → 4.1ms/窗，零额外成本）。显示端仍只置顶 1 条（ngram 序首选）。
 local NGRAM_PARAMS = {
-    topk = 20, beam = 32, min_weight = 10, max_edges = 8, ctx_tail = 10,
+    topk = 20, beam = 32, min_weight = 10, max_edges = 8,
+    max_edges_abbrev = 20, min_syllables = 5, ctx_tail = 10,
 }
 -- 输入闸阈值（2026-11-25 设 30；2026-11-27 放宽 128）：增量组句后逐键成本
 -- 不再随码长超线性（31–88 字母实测 1.3–3ms/键），限量收集/CE 预算窗也与
@@ -1443,6 +1469,27 @@ local function ngram_make(env, code, context, prefix_text, seg_start, seg_end)
                 words = it.words,
                 cand = ctor("ngram_group", seg_start, seg_end, text, ""),
             }
+        end
+    end
+    return (#out > 0) and out or nil
+end
+
+-- 2026-12-01 Phase 2：原生 sentence 作组句/概率源（RIME_LLM_NATIVE_SENT=1
+-- 或 llm_rerank/native_sent: true）。cand.weight/lead/lead_end 由 rime.dll
+-- 的 lua Candidate 绑定提供（GetGenuineCandidate 剥 shadow/uniquified）。
+local function native_gen(all, seg_start, seg_end)
+    local out = {}
+    for _, c in ipairs(all) do
+        if cand_is_sentence(c) then
+            local w = c.weight
+            local lead = c.lead
+            local le = c.lead_end
+            if type(w) == "number" and type(lead) == "string" and lead ~= "" then
+                out[#out + 1] = {
+                    text = c.text, lead = lead, lead_end = le,
+                    score = w, words = nil, cand = c,
+                }
+            end
         end
     end
     return (#out > 0) and out or nil
@@ -1938,6 +1985,415 @@ end
 _G.llm_prefix_score = pg_score
 _G.llm_prefix_model_ready = function() return pg_model() ~= nil end
 
+-- ═══ 候选侧动态前缀（2026-12-01）═══════════════════════════════════
+-- 与源码版 llm_filter.cc 的 prefix_dyn 同构：59 特征 LightGBM（300×15），
+-- q = P(真值以候选 t 开头)；决策 = **q ≥ τ 的候选里取最长**（同长取 q 大）。
+-- **不用 CE 序挑目标**（CE 求和天然偏短词）；CE 序只作特征。
+-- 研究/训练口径：eval/calib/prefix_dyn_gate.py（big 单域、原生 sentence、
+-- MNN CE；τ=0.94 → 窗级精度 98.4%、K=5 净键 9841）。
+-- A/B：`_G.llm_prefix_dyn` / `RIME_LLM_PREFIX_DYN=1` 打开；
+-- `_G.llm_prefix_dyn_tau` / `RIME_LLM_PREFIX_DYN_TAU` 覆盖 τ；
+-- `RIME_LLM_PREFIX_DYN_MODEL_PATH` 指定模型文件。
+local PG_DYN_MODEL = false
+local PG_DYN_TAU_DEFAULT = 0.94
+local function pg_dyn_model()
+    if PG_DYN_MODEL == false then
+        local cands = {}
+        local env = os.getenv("RIME_LLM_PREFIX_DYN_MODEL_PATH")
+        if env then cands[#cands + 1] = env end
+        local ok, dir = pcall(function()
+            return rime_api.get_user_data_dir()
+        end)
+        if ok and dir then
+            cands[#cands + 1] = dir .. "/lua/prefix_dyn_gate_model.lua"
+        end
+        cands[#cands + 1] = "./prefix_dyn_gate_model.lua"
+        cands[#cands + 1] = "../user/prefix_dyn_gate_model.lua"
+        for _, p in ipairs(cands) do
+            local m = pg_load_file(p)
+            if m then
+                PG_DYN_MODEL = m
+                break
+            end
+        end
+        if PG_DYN_MODEL == false then PG_DYN_MODEL = nil end
+    end
+    return PG_DYN_MODEL
+end
+_G.llm_prefix_dyn_reload = function()
+    PG_DYN_MODEL = false
+    return pg_dyn_model()
+end
+local function pg_dyn_tau()
+    local v = tonumber(_G.llm_prefix_dyn_tau)
+    if v then return v end
+    v = tonumber(os.getenv("RIME_LLM_PREFIX_DYN_TAU"))
+    if v then return v end
+    local m = pg_dyn_model()
+    return (m and tonumber(m.tau)) or PG_DYN_TAU_DEFAULT
+end
+-- 前 k 个 UTF-8 字符（k ≥ 字符数 → 原串）
+local function pg_prefix(s, k)
+    local n = nchars(s)
+    if k >= n then return s end
+    if utf8 and utf8.offset then
+        local p = utf8.offset(s, k + 1)
+        if p then return s:sub(1, p - 1) end
+    end
+    return s
+end
+-- FNV-1a 32 位（与研究库 fnv1a32 / C++ DynPrefixHash32 逐字节一致）
+local function pg_fnv32(s)
+    local h = 2166136261
+    for i = 1, #s do
+        h = h ~ s:byte(i)
+        h = (h * 16777619) & 0xFFFFFFFF
+    end
+    return h
+end
+-- 去掉最后一个 UTF-8 字符
+local function pg_drop_last(s)
+    local n = nchars(s)
+    if n <= 1 then return "" end
+    if utf8 and utf8.offset then
+        local p = utf8.offset(s, n)
+        if p then return s:sub(1, p - 1) end
+    end
+    return ""
+end
+-- 一窗 → 候选前缀打分 → 最长优先决策。
+-- 返回 {text=, endp=, q=, len=} 或 nil。win 需带 ordered/gshow/seg_start/
+-- seg_end/code；all = 收集池（n_pool / n_single 口径，缺省用窗）。
+function pg_dyn_pick(gen, ce3map, win, ctx_chars, all, seg_start, seg_end)
+    local m = pg_dyn_model()
+    if not m or not win or not win.ordered or not gen or #gen == 0 then
+        return nil
+    end
+    seg_start = seg_start or win.seg_start or 0
+    seg_end = seg_end or win.seg_end or (seg_start + #(win.code or ""))
+    if seg_end - seg_start < 4 then return nil end
+    local gshow = win.gshow
+    local KCE = { 1.0, 1.10, 0.60 }
+    -- CE 窗（去显示置顶句）
+    local ordered = {}
+    for _, c in ipairs(win.ordered) do
+        if not (gshow and c.text == gshow) then ordered[#ordered + 1] = c end
+    end
+    local ced, ord = {}, {}
+    for i, c in ipairs(ordered) do
+        local e = ce3map and ce3map[c.text]
+        if e then
+            local s, nt = 0.0, 0
+            for k = 1, 3 do
+                local x = e[k]
+                if is_finite_number(x) and x > -1e8 then
+                    s = s + KCE[k] * x
+                    nt = nt + 1
+                end
+            end
+            if nt > 0 then
+                ced[c.text] = { ce = s, nt = nt, e = e }
+                ord[#ord + 1] = { t = c.text, ce = s, nt = nt, i = i,
+                                  c = c, raw = e }
+            end
+        end
+    end
+    table.sort(ord, function(a, b)
+        if a.ce ~= b.ce then return a.ce < b.ce end
+        return a.i < b.i
+    end)
+    -- 组句前缀质量表（≤20 条句子）
+    local mx = -math.huge
+    for _, it in ipairs(gen) do
+        if is_finite_number(it.score) and it.score > mx then
+            mx = it.score
+        end
+    end
+    if mx == -math.huge then return nil end
+    local tot, max_sent, n_leads = 0.0, 0, 0
+    local pmass, pcnt, pbest, leadset = {}, {}, {}, {}
+    for _, it in ipairs(gen) do
+        local s = it.score
+        if is_finite_number(s) then
+            local w = math.exp(s - mx)
+            tot = tot + w
+            local txt = it.text or ""
+            local n = nchars(txt)
+            if n > max_sent then max_sent = n end
+            for k = 1, n do
+                local p = pg_prefix(txt, k)
+                pmass[p] = (pmass[p] or 0) + w
+                pcnt[p] = (pcnt[p] or 0) + 1
+                if not pbest[p] then pbest[p] = { score = s, len = n } end
+            end
+            if it.lead and not leadset[it.lead] then
+                leadset[it.lead] = true
+                n_leads = n_leads + 1
+            end
+        end
+    end
+    -- 资格：段内前缀精确候选（非 sentence/completion）、L≥2、剩余≥2
+    local pool = all or win.ordered
+    local n_pool = #pool
+    local n_single = 0
+    for _, c in ipairs(pool) do
+        if nchars(c.text) == 1 then n_single = n_single + 1 end
+    end
+    local elig = {}
+    for _, e in ipairs(ord) do
+        local c = e.c
+        local s0, e0 = cand_span(c)
+        if s0 == seg_start and e0 > seg_start and e0 < seg_end
+                and not cand_is_completion(c) and not cand_is_sentence(c) then
+            local tl = nchars(c.text)
+            if tl >= 2 then
+                local bt = pbest[c.text]
+                local st = bt and bt.len or max_sent
+                if st - tl >= 2 then
+                    elig[#elig + 1] = { e = e, c = c, tl = tl, st = st,
+                                        e0 = e0 }
+                end
+            end
+        end
+    end
+    if #elig == 0 then return nil end
+    local max_l = 0
+    for _, q in ipairs(elig) do
+        if q.tl > max_l then max_l = q.tl end
+    end
+    -- 窗口级聚合（2026-12-01 新特征）：pv = 逐候选 P(t)，ptot = Σp
+    local pv, psum, p_max, p_long = {}, 0.0, 0.0, 0.0
+    for i, q in ipairs(elig) do
+        local pm = pmass[q.c.text] or 0.0
+        local v = (tot > 0) and (pm / tot) or 0.0
+        pv[i] = v
+        psum = psum + v
+        if v > p_max then p_max = v end
+        if q.tl == max_l and v > p_long then p_long = v end
+    end
+    local p_tot = (psum > 0) and psum or 1.0
+    local p_ent = 0.0
+    for i = 1, #elig do
+        local qq = pv[i] / p_tot
+        if qq > 0 then p_ent = p_ent - qq * math.log(qq) end
+    end
+    local n_win = #ord
+    local ctx_n = ctx_chars or 0
+    local code_len = seg_end - seg_start
+    local best = nil
+    for qi, q in ipairs(elig) do
+        local c, t, tl, e0 = q.c, q.c.text, q.tl, q.e0
+        local t_end = e0 - seg_start
+        local ce_t, nt = q.e.ce, q.e.nt
+        local e3 = q.e.raw
+        local function comp(k)
+            local v = e3 and e3[k]
+            if is_finite_number(v) and v > -1e8 then return v end
+            return -1.0
+        end
+        local ce1v, ce2v, ce3v = comp(1), comp(2), comp(3)
+        -- 次优（不同文本）+ CE 名次
+        local r2, rank_ce = nil, 0
+        for k, o in ipairs(ord) do
+            if o.t == t then rank_ce = k - 1 end
+            if not r2 and o.t ~= t then r2 = o end
+        end
+        local r2_ce, r2_ce1, r2_nt, r2_chars, wm = 0.0, -1.0, 0, 0, 0.0
+        if r2 then
+            r2_ce = r2.ce
+            r2_nt = r2.nt
+            r2_chars = nchars(r2.t)
+            local v = r2.raw and r2.raw[1]
+            if is_finite_number(v) and v > -1e8 then r2_ce1 = v end
+            wm = r2_ce - ce_t
+        end
+        -- 组句侧
+        local pm = pmass[t] or 0.0
+        local p = tot > 0 and (pm / tot) or 0.0
+        local cnt_t = pcnt[t] or 0
+        local best_other = -math.huge
+        for _, it in ipairs(gen) do
+            if is_finite_number(it.score) then
+                local txt = it.text or ""
+                local k = nchars(t)
+                if pg_prefix(txt, k) ~= t and it.score > best_other then
+                    best_other = it.score
+                end
+            end
+        end
+        local d = (best_other > -math.huge) and (mx - best_other) or 30.0
+        if d > 40 then d = 40 end
+        local top_score = math.min(-mx, 60.0)
+        local st, srem = q.st, q.st - tl
+        -- 同 end 簇
+        local n_same_span = 0
+        local S = {}
+        for _, o in ipairs(ord) do
+            local _, oe = cand_span(o.c)
+            if oe == e0 then
+                n_same_span = n_same_span + 1
+                local v1 = o.raw and o.raw[1]
+                local h1 = is_finite_number(v1) and v1 >= 0
+                S[#S + 1] = { ce = o.ce, ce1 = h1 and v1 or 0.0,
+                              is_lead = (o.t == t), has1 = h1, txt = o.t }
+            end
+        end
+        local lead_in = false
+        for _, x in ipairs(S) do
+            if x.is_lead then lead_in = true break end
+        end
+        if not lead_in then
+            S[#S + 1] = { ce = ce_t, ce1 = ce1v >= 0 and ce1v or 0.0,
+                          is_lead = true, has1 = ce1v >= 0, txt = t }
+        end
+        table.sort(S, function(a, b)
+            if a.ce ~= b.ce then return a.ce < b.ce end
+            return a.txt < b.txt
+        end)
+        local ss = { #S, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+                     0.0 }
+        if n_win >= 2 and #S > 0 then
+            local lead_pos, mn, mxx, near = 1, S[1].ce, S[1].ce, 0.0
+            for k, x in ipairs(S) do
+                if x.is_lead then lead_pos = k end
+                if x.ce < mn then mn = x.ce end
+                if x.ce > mxx then mxx = x.ce end
+                if x.ce <= ce_t + 1.0 then near = near + 1 end
+            end
+            local sumw, leadw = 0.0, 0.0
+            local ent = 0.0
+            for _, x in ipairs(S) do
+                local w = math.exp(-(x.ce - mn))
+                sumw = sumw + w
+                if x.is_lead then leadw = w end
+            end
+            for _, x in ipairs(S) do
+                local pv = math.exp(-(x.ce - mn)) / math.max(sumw, 1e-300)
+                if pv > 0 then ent = ent - pv * math.log(pv) end
+            end
+            local cs = {}
+            for _, x in ipairs(S) do
+                if x.has1 then cs[#cs + 1] = x end
+            end
+            table.sort(cs, function(a, b)
+                if a.ce1 ~= b.ce1 then return a.ce1 < b.ce1 end
+                return a.txt < b.txt
+            end)
+            local lead_c
+            for k, x in ipairs(cs) do
+                if x.is_lead then lead_c = k break end
+            end
+            local wgap = (#S > 1) and (S[2].ce - ce_t) or 0.0
+            local gap1 = 0.0
+            if lead_c and #cs > 1 then
+                gap1 = cs[2].ce1 - cs[lead_c].ce1
+            end
+            ss = { #S, lead_pos - 1, (lead_c or 0) - 1, wgap, gap1, ent,
+                   leadw / math.max(sumw, 1e-300), mxx - mn,
+                   (#S > 1) and (S[2].ce - S[1].ce) or 0.0,
+                   (lead_pos == 1) and 1.0 or 0.0, near,
+                   wgap / (mxx - mn + 1e-6) }
+            if not lead_c then ss[3] = 0.0 end
+        end
+        -- 字频
+        local cf_min, cf_sum, cf_n = nil, 0.0, 0
+        for ch in string.gmatch(t, "[%z\1-\127\194-\244][\128-\191]*") do
+            local v = (m.freq and m.freq[ch]) or -13.0
+            cf_sum = cf_sum + v
+            cf_n = cf_n + 1
+            if not cf_min or v < cf_min then cf_min = v end
+        end
+        local par = pg_drop_last(t)
+        local p_ratio = 0.0
+        if par ~= "" then
+            local pmom = pmass[par] or 0.0
+            if pmom > 0 then p_ratio = pm / pmom end
+        end
+        local x = {
+            p,
+            math.log(math.max(p, 1e-6) / math.max(1 - p, 1e-6)),
+            d, top_score, n_leads, cnt_t, #gen, st, tl, srem, t_end,
+            tl / math.max(t_end, 1), wm, n_win, n_pool, code_len, ctx_n,
+            ce1v, ce2v, ce3v, ce_t, nt, tl / math.max(nt, 1),
+            ce_t / math.max(nt, 1), ce_t / math.max(tl, 1),
+            (nt > 1) and 1.0 or 0.0,
+            r2_ce1, r2_ce, r2_nt,
+            r2_ce / math.max(r2_nt, 1), r2_nt - nt,
+            (ce1v >= 0) and (ce1v / math.max(tl, 1)) or -1.0,
+            r2_chars, (r2_chars == 1) and 1.0 or 0.0,
+            (r2 and ce1v >= 0 and r2_ce1 >= 0) and (r2_ce1 - ce1v) or 0.0,
+            n_single, n_same_span, n_single / math.max(n_pool, 1),
+            cf_min or -13.0, cf_n > 0 and (cf_sum / cf_n) or -13.0,
+            tl, rank_ce, #elig, (tl == max_l) and 1.0 or 0.0,
+            cnt_t / math.max(#gen, 1), p_ratio, srem,
+        }
+        for k = 1, 12 do x[47 + k] = ss[k] end
+        -- ── 17 维新特征（2026-12-01；顺序 = 研究侧 FEATS_NEW / C++ 同构）──
+        local prank, nlong, pmaxlong = 0.0, 0.0, 0.0
+        for j, o in ipairs(elig) do
+            if pv[j] > pv[qi] then prank = prank + 1.0 end
+            if o.tl > tl then
+                nlong = nlong + 1.0
+                if pv[j] > pmaxlong then pmaxlong = pv[j] end
+            end
+        end
+        -- 句首词边界（原生句 lead / lead_end；绝对码偏移 → 相减抵消段起点）
+        local le_ge, le_lt, n_ge = 0.0, 0.0, 0
+        local b_le, b_lead = nil, nil
+        local best_sc = -math.huge
+        for _, it in ipairs(gen) do
+            if is_finite_number(it.score) then
+                local gtxt = it.text or ""
+                if nchars(gtxt) >= tl and pg_prefix(gtxt, tl) == t then
+                    local w = math.exp(it.score - mx)
+                    local le = it.lead_end or -1
+                    if le >= e0 then
+                        le_ge = le_ge + w
+                        n_ge = n_ge + 1
+                    else
+                        le_lt = le_lt + w
+                    end
+                    if it.score > best_sc then
+                        best_sc, b_le, b_lead = it.score, le, it.lead
+                    end
+                end
+            end
+        end
+        x[60] = (tot > 0) and (le_ge / tot) or 0.0            -- le_ge_p
+        x[61] = (tot > 0) and (le_lt / tot) or 0.0            -- le_lt_p
+        x[62] = n_ge / math.max(#gen, 1)                      -- le_ge_n
+        x[63] = b_le and (e0 - b_le) or 0.0                   -- sw_gap
+        x[64] = (b_le and b_lead == t) and 1.0 or 0.0         -- is_best_lead
+        x[65] = prank                                         -- p_rank
+        x[66] = nlong                                         -- n_longer
+        x[67] = pmaxlong                                      -- p_max_longer
+        x[68] = p_long - p                                    -- p_gap_long
+        x[69] = (p >= p_max - 1e-15) and 1.0 or 0.0           -- p_argmax
+        x[70] = prank - rank_ce                               -- p_ce_gap
+        x[71] = p / p_tot                                     -- p_share
+        x[72] = p_ent                                         -- p_ent
+        x[73] = (p > 0) and (p ^ (1.0 / math.max(tl, 1))) or 0.0
+        x[74] = tl / math.max(max_l, 1)                       -- tl_ratio
+        local dlf = m.words and m.words[pg_fnv32(t)]
+        x[75] = dlf and 1.0 or 0.0                            -- in_dict
+        x[76] = dlf or 0.0                                    -- dict_lf
+        local qv = pg_predict(m, x)
+        if _G.llm_prefix_dyn_dump then
+            _G.llm_prefix_dyn_dump[#_G.llm_prefix_dyn_dump + 1] =
+                { t = t, endp = e0, q = qv, x = x }
+        end
+        if qv >= pg_dyn_tau() then
+            if not best or tl > best.len
+                    or (tl == best.len and qv > best.q) then
+                best = { text = t, endp = e0, q = qv, len = tl }
+            end
+        end
+    end
+    return best
+end
+_G.llm_prefix_dyn_pick = pg_dyn_pick
+
+
 -- === Filter ===
 return function(translation, env)
     _G.llm_debug_flush()   -- 上一事件残留缓冲落盘（2026-11-27 每键合并兜底）
@@ -2077,11 +2533,18 @@ return function(translation, env)
     end
     local sel_gen = nil   -- 实际置顶显示的组句项（满覆盖；CE 重排后可能变）
     local gen_fulls = nil -- 满覆盖句列表（ngram 序，供 CE 选优）
+    -- 2026-12-01 Phase 2：原生句作为组句源（环境变量或方案键）
+    local native_on = os.getenv("RIME_LLM_NATIVE_SENT") == "1"
+            or (cfg and cfg.native_sent == true)
     -- 2026-11-24 用户定案：无上文也要组句——前缀确认此时按"剩余项融合"
     -- 判定（见下方 freq_only），组句侧证据照常需要。
     if cfg.sentence_mode and _G.llm_ngram_group and simp_on and pattern_ok
-            and #code >= 4 and code:match("^[a-z]+$") then
-        gen = ngram_make(env, code, context, prefix_text, seg_start, seg_end)
+            and #code >= 3 and code:match("^[a-z]+$") then
+        if native_on then
+            gen = native_gen(all, seg_start, seg_end)
+        else
+            gen = ngram_make(env, code, context, prefix_text, seg_start, seg_end)
+        end
         if gen then
             -- 2026-11-29 裁剪：只把**满覆盖**的那条置顶显示；裁剪后的
             -- partial 句只供前缀概率（lead / 句末音节数），不冒充满覆盖。
@@ -2091,18 +2554,25 @@ return function(translation, env)
             local fulls = {}
             for _, it in ipairs(gen) do
                 local ws = it.words
+                local cov, prev = false, 0
                 if type(ws) == "table" and #ws > 0 then
-                    local cov, prev = true, 0
+                    cov, prev = true, 0
                     for _, w in ipairs(ws) do
                         if type(w.e) ~= "number" or w.e <= prev then
                             cov = false; break
                         end
                         prev = w.e
                     end
-                    if cov and prev == #code then
-                        fulls[#fulls + 1] = it
-                        if not disp then disp = it end
+                elseif it.cand then
+                    -- 原生句：满覆盖看候选 span（words 由 components 略去）
+                    local s, e2 = cand_span(it.cand)
+                    if s == seg_start and e2 == seg_end then
+                        cov, prev = true, #code
                     end
+                end
+                if cov and prev == #code then
+                    fulls[#fulls + 1] = it
+                    if not disp then disp = it end
                 end
             end
             gen_fulls = fulls
@@ -2112,7 +2582,7 @@ return function(translation, env)
                 local ring = _G.llm_gen_paths
                 if ring == nil then ring = {}; _G.llm_gen_paths = ring end
                 ring[#ring + 1] = { text = disp.text, code = code,
-                                    words = disp.words }
+                                    words = disp.words or {} }
                 if #ring > 16 then table.remove(ring, 1) end
                 local merged, seen_t = {}, {}
                 genset = { [disp.text] = true }
@@ -2123,7 +2593,7 @@ return function(translation, env)
                 sel_gen = disp
                 -- 组句候选 preedit（2026-11-28，只修显示）：组合区音节分隔。
                 -- _G.llm_gen_preedit = false / RIME_LLM_GEN_PREEDIT=0 关闭。
-                if _G.llm_gen_preedit ~= false
+                if not native_on and _G.llm_gen_preedit ~= false
                         and os.getenv("RIME_LLM_GEN_PREEDIT") ~= "0"
                         and disp.cand then
                     local pre = reuse_word_preedits(env, code, disp.words,
@@ -2134,7 +2604,12 @@ return function(translation, env)
                     end
                 end
                 for _, c in ipairs(all) do
-                    if not seen_t[c.text] then merged[#merged + 1] = c end
+                    -- 2026-12-01 Phase 1：已有自研满句注入时丢弃引擎原生
+                    -- sentence（grammar 组件启用后 script_translator 会出
+                    -- 一条），避免同窗两条满句竞争/重复；模式 2 无注入时保留。
+                    if not cand_is_sentence(c) and not seen_t[c.text] then
+                        merged[#merged + 1] = c
+                    end
                 end
                 all = merged
             end
@@ -2481,7 +2956,7 @@ return function(translation, env)
     -- 只在满覆盖组句里取 sum_ce 最小的一条置顶；确认链（prefix_gate /
     -- pending confirm）一行不动。无 snap / 未算（超时、旧 DLL、非 sentence
     -- 模式）→ 保持 ngram 序首选。A/B：_G.llm_sent_ce=false / RIME_LLM_SENT_CE=0。
-    if sent_ce_on and snap and snap.sent_ce and sel_gen
+    if sent_ce_on and not native_on and snap and snap.sent_ce and sel_gen
             and gen_fulls and #gen_fulls >= 2 then
         local sce = snap.sent_ce
         local best, bv = nil, nil
@@ -2757,22 +3232,45 @@ return function(translation, env)
         -- 上重算，不沿用旧 pending）。
         if sent_on and _G.llm_prefix_confirm and gen and fused_scores
                 and #ordered >= 1 then
-            local lead, prob, endp =
-                prefix_gate(gen, ordered[1], seg_start, seg_end, nil,
-                            ce3map,
-                            nchars((context or "") .. (prefix_text or "")),
-                            { ordered = ordered, code = input,
-                              seg_start = seg_start,
-                              tier = tier_map,
-                              gshow = gen[1] and gen[1].text })
-            if lead then
-                _G.llm_pending_confirm = {
-                    input = input, text = lead, endp = endp,
-                }
-                if dbg then
-                    live("G|" .. os.date("%H:%M:%S") .. "|"..
-                         live_esc(code) .. "|" .. live_esc(lead) ..
-                         "|p=" .. string.format("%.3f", prob))
+            if _G.llm_prefix_dyn == true then
+                -- 2026-12-01 候选侧动态前缀：q≥τ 里取最长（同长取 q 大），
+                -- 与源码版 prefix_dyn 同口径；旧 lead 门整条不跑。
+                local pick = pg_dyn_pick(
+                    gen, ce3map,
+                    { ordered = ordered, seg_start = seg_start,
+                      seg_end = seg_end, code = input,
+                      gshow = gen[1] and gen[1].text },
+                    nchars((context or "") .. (prefix_text or "")),
+                    all, seg_start, seg_end)
+                if pick then
+                    _G.llm_pending_confirm = {
+                        input = input, text = pick.text, endp = pick.endp,
+                    }
+                    if dbg then
+                        live("G|" .. os.date("%H:%M:%S") .. "|" ..
+                             live_esc(code) .. "|" .. live_esc(pick.text) ..
+                             "|q=" .. string.format("%.3f", pick.q))
+                    end
+                end
+            else
+                local lead, prob, endp =
+                    prefix_gate(gen, ordered[1], seg_start, seg_end, nil,
+                                ce3map,
+                                nchars((context or "") ..
+                                       (prefix_text or "")),
+                                { ordered = ordered, code = input,
+                                  seg_start = seg_start,
+                                  tier = tier_map,
+                                  gshow = gen[1] and gen[1].text })
+                if lead then
+                    _G.llm_pending_confirm = {
+                        input = input, text = lead, endp = endp,
+                    }
+                    if dbg then
+                        live("G|" .. os.date("%H:%M:%S") .. "|"..
+                             live_esc(code) .. "|" .. live_esc(lead) ..
+                             "|p=" .. string.format("%.3f", prob))
+                    end
                 end
             end
         end
@@ -2782,9 +3280,24 @@ return function(translation, env)
         -- 部分在后"不变量早已退役。组句文本不进窗口/评分，故层1 尾块必须
         -- 显式排除 genset（否则未评分的组句会以尾部身份重复出现）。
         -- 2026-11-30：sent_ce 开启时置顶 = CE 选优后的满覆盖句（sel_gen）；
-        -- 关闭时保持 ngram 序第 1（旧行为）。
+        -- 关闭时只置顶**满覆盖**的 ngram 首条（gen_fulls[1]）——旧版用
+        -- gen[1] 会把裁剪后的半句抬到首位（jintiantq → 今天 cover 7/9），
+        -- 压掉引擎满句。没有满覆盖句时由下方显示序按融合序决定首选。
         local best_gen = sent_ce_on and sel_gen
-                or ((gen and #gen > 0) and gen[1] or nil)
+                or (gen_fulls and gen_fulls[1] or nil)
+        -- 2026-12-01 Phase 1：模式 2（无组句注入）优先引擎原生 sentence，
+        -- 由唯一显示槽置顶（满覆盖、非联想）；模式 3/4 仍用自己的组句。
+        if not best_gen and cfg.sentence_mode and not _G.llm_ngram_group then
+            for _, c in ipairs(all) do
+                if cand_is_sentence(c) and not cand_is_completion(c) then
+                    local s, e2 = cand_span(c)
+                    if s == seg_start and e2 == seg_end then
+                        best_gen = { cand = c }
+                        break
+                    end
+                end
+            end
+        end
         local out = {}
         if best_gen then out[#out + 1] = best_gen.cand end
         -- 显示序（2026-11-27 用户定案）：按**原生类型优先级**分层——
