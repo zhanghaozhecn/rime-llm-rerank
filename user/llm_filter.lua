@@ -1011,42 +1011,73 @@ end
 -- 修好（NgramGroupPhrase）。
 -- 词内音节切分：sub = 该词输入片段，syl = 音节表，n = 期望音节数（= 词字数，
 -- 消解 xian / xi+an 这类歧义）。返回各音节字节长度数组；nil = 切不开。
+-- 音节切片类型：0 = 全拼（表内命中）、1 = 简拼边（首字母 / zh·ch·sh）、
+-- nil = 非法。与源码版 llm_filter.cc 的 syll_slice_kind 同口径：简拼词
+-- （我们=wm、具体=jt）必须能按音节切开，否则组合区声母黏在一起
+--（2026-12-01 用户报障：其它设备上 `wm` 没按 `w m` 分隔）。
+local function syll_kind(sub, syl)
+    if syl[sub] then return 0 end
+    local n = #sub
+    if n == 1 then
+        local c = sub:byte(1)
+        if c >= 97 and c <= 122 then return 1 end
+        return nil
+    end
+    if n == 2 then
+        local a, b = sub:byte(1), sub:byte(2)
+        if b == 104 and (a == 122 or a == 99 or a == 115) then return 1 end
+    end
+    return nil
+end
+
 local function syll_split(sub, syl, n)
     local m = #sub
     if m == 0 then return nil end
     local kmax = (n and n > 0) and n or m
-    -- ok[i][k]：sub 从第 i 字节（1 基）起到末尾可切成 k 个音节
-    local ok = {}
-    for i = 1, m + 1 do ok[i] = {} end
-    ok[m + 1][0] = true
+    local INF = 1 << 20
+    -- cost[i][k]：sub 从第 i 字节（1 基）起到末尾切成 k 个音节的简拼边数
+    local cost = {}
+    for i = 1, m + 1 do
+        cost[i] = {}
+        for k = 0, kmax do cost[i][k] = INF end
+    end
+    cost[m + 1][0] = 0
     for i = m, 1, -1 do
-        for j = i + 1, m + 1 do
-            if syl[sub:sub(i, j - 1)] then
+        local hi = math.min(m + 1, i + 5)
+        for j = i + 1, hi do
+            local kind = syll_kind(sub:sub(i, j - 1), syl)
+            if kind then
                 for k = 1, kmax do
-                    if ok[j][k - 1] then ok[i][k] = true end
+                    local c = cost[j][k - 1]
+                    if c < INF and cost[i][k] > c + kind then
+                        cost[i][k] = c + kind
+                    end
                 end
             end
         end
     end
-    local want = nil
+    local want, best = nil, INF
     if n and n > 0 then
-        if ok[1][n] then want = n end
+        if cost[1][n] < INF then want, best = n, cost[1][n] end
     else
         for k = 1, kmax do
-            if ok[1][k] then want = k; break end
+            if cost[1][k] < best then best, want = cost[1][k], k end
         end
     end
-    if not want then return nil end
-    -- 回溯：同一音节数下取最长可行音节（常见读法优先）
-    local lens, i = {}, 1
+    if not want or best >= INF then return nil end
+    -- 回溯：同代价下取最长可行音节（全拼优先，xian → xi+an）
+    local lens, i, acc = {}, 1, best
     for k = want, 1, -1 do
         local pick = nil
         for j = m + 1, i + 1, -1 do
-            if ok[j][k - 1] and syl[sub:sub(i, j - 1)] then
-                pick = j; break
+            local kind = (j - i <= 6) and syll_kind(sub:sub(i, j - 1), syl)
+            if kind and cost[j][k - 1] < INF and cost[j][k - 1] + kind == acc then
+                pick = j
+                break
             end
         end
         if not pick then return nil end
+        acc = acc - (syll_kind(sub:sub(i, pick - 1), syl) or 0)
         lens[#lens + 1] = pick - i
         i = pick
     end

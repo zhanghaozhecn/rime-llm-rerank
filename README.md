@@ -454,6 +454,11 @@ p50=39/p90=47/max=54），被闸段只剩引擎原序。128 = 真机被闸 max 5
 - **门模型**：旧 lead 门继续用 `prefix_gate_model.lua`；动态前缀门是独立模型
   文件，默认关（A/B）。
 
+- **简拼声母黏连修复（2026-12-01）**：`gen_preedit` 的 `syll_split` 与源码版
+  `ngram_syll_dp` 同步改成代价 DP（合法切片 = 全拼 ∨ 简拼边〔首字母 / zh·ch·sh〕，
+  代价 = 简拼边数、全拼优先）——旧实现只认全拼拼写，简拼词（我们=`wm`）在组合区
+  会显示成 `wm` 而不是 `w m`。
+
 `llm_rerank/ngram_group: true` 打开后，过滤器用**词级 N-gram beam** 生成
 **top-20 整句候选**（2026-11-24：topk 5→20，供 lead 概率质量；显示仍只
 1 条 = ngram 序第 1）。组句器在 `rime_llm.dll` 内（`cpp/ngram.cpp`）：万象
