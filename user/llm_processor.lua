@@ -739,6 +739,25 @@ local function processor(key, env)
                 -- lua 侧挂账条目随代次废弃。评分结果槽保留——已完成的成果
                 -- 仍可被后续 query 收割回填。
                 if _G.llm_async_cancel then pcall(_G.llm_async_cancel) end
+                -- 增量前缀（2026-12-02）：提交后立即在后台预热下一窗。
+                -- 未超 cap = 只 decode 新词；超 cap = 20-token 重置在这里
+                -- 做掉（否则落在下一键的评分路径上）。文本优先用归因条带
+                -- （= 本提交上屏文本），不支持时回退 get_commit_text。
+                if llm_prep and llm_prep.plan_commit then
+                    local ct = ""
+                    if type(strip) == "table" then
+                        for _, sg in ipairs(strip) do
+                            ct = ct .. (sg.text or "")
+                        end
+                    end
+                    if ct == "" then
+                        local okc, tx = pcall(function()
+                            return c:get_commit_text()
+                        end)
+                        if okc and type(tx) == "string" then ct = tx end
+                    end
+                    if ct ~= "" then pcall(llm_prep.plan_commit, ct) end
+                end
             end)
         end)
     end
