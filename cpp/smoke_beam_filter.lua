@@ -1,0 +1,142 @@
+-- smoke_beam_filter.lua — 插件版模式 1（整句 ∧ 非 ngram）LLM beam 接线冒烟
+-- （2026-12-03）
+--
+-- 覆盖：候选 1 = beam 首选满句、候选 2 = 全自信第二句 / 不全自信最长自信
+-- 前缀（span 截到前缀码位）、引擎原生 sentence 被替换、beam 文本不进 CE 窗。
+-- 真实模型 + 真实 beam（C++ 侧），只桩引擎候选与环境。
+package.cpath = [[build/Release/?.dll]]
+
+local OUT = {}
+function yield(c) table.insert(OUT, c) end
+ShadowCandidate = function(c, t, txt, cm, inherit) return c end
+local CTX = ""
+_G.llm_context_get = function()
+  return CTX, "com"
+end
+
+local llm = require("rime_llm")
+llm.n_threads = 14
+llm.model_path = os.getenv("SMOKE_MODEL") or
+    ((os.getenv("APPDATA") or ".") .. "/Rime/chime12l-q4km.gguf")
+llm.score("预热", { "x" })
+local t0 = os.clock()
+while not llm.is_ready() do
+  if os.clock() - t0 > 180 then error("model load timeout") end
+end
+
+function Candidate(t, s, e, txt, cm)
+  return { text = txt, comment = cm or "", type = t, start = s, _end = e }
+end
+
+local function simp_filters()
+  return { size = 2,
+    get_value_at = function(_, i)
+      local names = { [0] = "simplifier", [1] = "llm_filter" }
+      return { get_string = function() return names[i] end }
+    end }
+end
+local function mkenv(input, seg)
+  return {
+    engine = {
+      schema = { schema_id = "luna_pinyin_simp", config = {
+        get_bool = function(_, k)
+          if k == "llm_rerank/enabled" then return true end
+          if k == "llm_rerank/debug_fusion" then return true end
+          if k == "llm_rerank/sentence_mode" then return true end
+          if k == "llm_rerank/ngram_group" then return false end
+          return nil
+        end,
+        get_int = function(_, k)
+          if k == "llm_rerank/ce_cands" then return 5 end
+          return nil
+        end,
+        get_string = function(_, k)
+          if k == "llm_rerank/code_pattern" then return ".{2,}" end
+          if k == "llm_rerank/model_path" then return llm.model_path end
+          if k == "speller/delimiter" then return " '" end
+          if k == "simplifier/option_name" then return "zh_simp" end
+          return nil
+        end,
+        get_list = function(_, k)
+          if k == "engine/filters" then return simp_filters() end
+          return nil
+        end,
+      } },
+      context = {
+        input = input,
+        composition = { back = function() return { start = 0, _end = seg } end },
+        get_option = function() return true end,
+      },
+    },
+  }
+end
+local function mkc(t, s, e)
+  return { text = t, comment = "", type = "table", start = s, _end = e }
+end
+local function mktrans(cands)
+  return { iter = function(self)
+    local i = 0
+    return function() i = i + 1; return cands[i] end
+  end }
+end
+
+local filter = dofile("../user/llm_filter.lua")
+assert(type(filter) == "function", "filter not loaded")
+
+local OK, FAIL = 0, 0
+local function check(name, cond, detail)
+  if cond then OK = OK + 1; print("[PASS] " .. name)
+  else FAIL = FAIL + 1
+    print("[FAIL] " .. name .. (detail and ("  " .. tostring(detail)) or ""))
+  end
+end
+local function find_text(t)
+  for i, c in ipairs(OUT) do if c.text == t then return i, c end end
+  return nil
+end
+
+local function run(cands, input, seg, ctx)
+  OUT = {}
+  CTX = ctx or ""
+  filter(mktrans(cands), mkenv(input, seg))
+  return OUT
+end
+
+-- A：jintiantianqi 全自信 → 候选 1 = 今天天气，候选 2 = 第二句
+run({ mkc("今天天气", 0, 13), mkc("今天天起", 0, 13),
+      mkc("今天", 0, 7), mkc("天气", 7, 13) }, "jintiantianqi", 13)
+check("A1 候选 1 = beam 首选句", OUT[1] and OUT[1].text == "今天天气",
+      OUT[1] and OUT[1].text)
+check("A2 候选 1 满覆盖", OUT[1] and OUT[1].start == 0 and OUT[1]._end == 13)
+check("A3 候选 2 = 第二句（全自信）",
+      OUT[2] and OUT[2].text == "今天天起" and OUT[2]._end == 13,
+      OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
+local win = (_G.llm_last_window and _G.llm_last_window.window) or {}
+local inwin = false
+for _, t in ipairs(win) do
+  if t == "今天天气" or t == "今天天起" then inwin = true end
+end
+check("A4 beam 文本不进 CE 窗", not inwin, table.concat(win, ","))
+
+-- B：jttqzm 不全自信 → 候选 2 = 最长自信前缀（span 截断）
+run({ mkc("今天天气", 0, 4), mkc("具体", 0, 4), mkc("今天", 0, 2) },
+    "jttqzm", 6)
+check("B1 候选 1 = 今天天气怎么", OUT[1] and OUT[1].text == "今天天气怎么",
+      OUT[1] and OUT[1].text)
+check("B2 候选 2 = 自信前缀 今天天气@4",
+      OUT[2] and OUT[2].text == "今天天气" and OUT[2]._end == 4,
+      OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
+
+-- C：有上文（非空 ctx）同链路
+run({ mkc("今天天气", 0, 13), mkc("今天天起", 0, 13) },
+    "jintiantianqi", 13, "我们上午讨论了会议安排")
+check("C1 有上文候选择 1 仍为 beam 句", OUT[1] and OUT[1].text == "今天天气",
+      OUT[1] and OUT[1].text)
+
+-- D：码不可达（z 开头无音节）→ beam nil，不崩、按引擎序输出
+run({ mkc("在", 0, 1), mkc("贼", 0, 1) }, "zz", 2)
+check("D1 beam 失败不崩且输出非空", #OUT >= 1, #OUT)
+
+print(string.format("PASS=%d FAIL=%d", OK, FAIL))
+if FAIL > 0 then error("smoke failed") end
+print("OK")

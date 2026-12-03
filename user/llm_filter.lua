@@ -283,8 +283,10 @@ local cfg = {
     -- min_code_len / max_code_len 已废弃（用户配置面移除，2026-09-30）：
     -- 等价写法 = code_pattern '.{4}'
     max_tokens       = 20,  -- 截取的上文 token 数（2026-11-19 随生产模型切 Qwen3-0.6B base 定案，旧 10 为 0.5B 时代值）
-    ce_budget        = 12,  -- 2026-11-26：CE2+CE3 的总 token 预算（1-token 候选免费）；
-                            --   12 = 旧"6 候选"的等价成本（每候选 2 个 token）
+    -- 2026-12-03：CE 口径改「层1 序前 N 个候选算完整 CE1-4 + 尾长项」，
+    -- 再补上所有 CE 免费候选（1 token 或所需前缀行已算）。旧键
+    -- ce_budget / max_candidates 只兼容读取、不再映射语义。
+    ce_cands         = 10,
     cpu_cores        = nil,  -- nil = 不设置，走 C++ 默认（固定 4，bench_threads 实测后可配）
     debug_fusion     = false, -- true = 逐候选融合明细写 rime_llm_debug.txt (诊断用)
     sentence_mode    = false, -- 整句模式：等长词+子词统一进评分窗、显示统一
@@ -536,7 +538,7 @@ function _G.llm_write_h(schema, model)
     local line = table.concat({
         "H", id, rec_stamp(), "plugin", rec_esc(schema or "unknown"),
         rec_esc(rec_base(model)), rec_esc(cfg.code_pattern or ""),
-        tostring(cfg.ce_budget or 12), tostring(cfg.max_tokens or 10),
+        tostring(cfg.ce_cands or 10), tostring(cfg.max_tokens or 10),
         cfg.sentence_mode and "1" or "0", "14.00", "400"
     }, "\t")
     _G.llm_corpus_write(line)
@@ -796,14 +798,11 @@ local function init_config(env)
     -- 保存时由安装器剥除）
     local v = sc:get_int("llm_rerank/max_tokens")
     if v then cfg.max_tokens = v end
-    -- 2026-11-26：配置项由「候选数」改为「CE 预算」（CE2+CE3 token 数）。
-    -- 旧键 max_candidates 兜底映射（预算 = 2×候选数，保持旧机行为不变）。
-    v = sc:get_int("llm_rerank/ce_budget")
+    -- 2026-12-03：评分候选数（默认 10，硬上限 16）；旧键 ce_budget /
+    -- max_candidates 只兼容读取、不再映射语义。
+    v = sc:get_int("llm_rerank/ce_cands")
     if v and v > 0 then
-        cfg.ce_budget = v
-    else
-        v = sc:get_int("llm_rerank/max_candidates")
-        if v and v > 0 then cfg.ce_budget = 2 * v end
+        cfg.ce_cands = (v > 16) and 16 or v
     end
     v = sc:get_int("llm_rerank/cpu_cores")
     if v then cfg.cpu_cores = v end
@@ -2547,6 +2546,94 @@ return function(translation, env)
     end
     local gen = nil
     local genset = nil   -- 只放"显示置顶"的那 1 条组句文本（2026-11-24 定案）
+    -- ═══ 统一整句模式：LLM beam（2026-12-03 用户定案，与源码版同构）═══
+    -- 候选 1 = beam 首选满句；候选 2 = 整句自信时的第二句 / 不全自信时的
+    -- 最长自信前缀（可跨多个 token/词；选中只上屏前缀、余码继续组合）。
+    -- 两者固定置顶、不参与 CE 窗口/tail；引擎原生 sentence 在有 beam 句时
+    -- 不显示。仅模式 1（整句 ∧ 非 ngram 组句档）；beam 不可用（模型未就绪/
+    -- 非 12L 词表/码不可达）→ 回退既有原生句路径。
+    local beam_cands = nil
+    local beam_texts = nil
+    local beam_mode = cfg.sentence_mode and not _G.llm_ngram_group
+    if beam_mode and simp_on and pattern_ok and #code >= 2
+            and code:match("^[a-z]+$") and llm and llm.beam_sentences then
+        -- 先取消上一键遗留的 CE 任务，避免与 beam 抢 CPU（async 任务槽
+        -- 覆盖式；本键 CE 在 beam 之后投递）——与源码版 async_cancel 同构。
+        pcall(function() llm.async_cancel() end)
+        local ctor = _G.Candidate
+        local okb, br = pcall(llm.beam_sentences, code, context)
+        if okb and type(br) == "table" and br.sentences and br.sentences[1]
+                and ctor then
+            local top = br.sentences[1]
+            local function mk(end_off, text, words)
+                if type(text) ~= "string" or text == "" or end_off <= 0
+                        or end_off > #code then return nil end
+                local c = ctor("ngram_group", seg_start, seg_start + end_off,
+                               text, "")
+                if not c then return nil end
+                return { cand = c, text = text, words = words or {} }
+            end
+            local b1 = mk(#code, top.text, top.words)
+            local b2 = nil
+            if b1 then
+                if not br.full_confident and type(br.prefix) == "string"
+                        and br.prefix ~= "" and (br.prefix_end or 0) > 0
+                        and br.prefix_end < #code then
+                    -- 不全自信：最长自信（严格）前缀——按词路径裁剪
+                    local pw = {}
+                    for _, w in ipairs(top.words or {}) do
+                        if type(w.e) ~= "number" or w.e > br.prefix_end then
+                            break
+                        end
+                        pw[#pw + 1] = w
+                    end
+                    b2 = mk(br.prefix_end, br.prefix, pw)
+                elseif br.sentences[2]
+                        and br.sentences[2].text ~= top.text then
+                    b2 = mk(#code, br.sentences[2].text,
+                            br.sentences[2].words)
+                end
+                beam_cands = { b1 }
+                beam_texts = { [b1.text] = true }
+                if b2 and b2.text ~= b1.text then
+                    beam_cands[#beam_cands + 1] = b2
+                    beam_texts[b2.text] = true
+                end
+                -- [整句词频归因]：显示句/前缀的组句词路径登记进环形表
+                local ring = _G.llm_gen_paths
+                if ring == nil then ring = {}; _G.llm_gen_paths = ring end
+                for _, bc in ipairs(beam_cands) do
+                    ring[#ring + 1] = { text = bc.text, code = code,
+                                        words = bc.words }
+                end
+                while #ring > 16 do table.remove(ring, 1) end
+                -- 组合区 preedit：只给满覆盖候选（前缀候选的 preedit 会截断
+                -- 组合区显示，交给引擎默认）
+                if _G.llm_gen_preedit ~= false
+                        and os.getenv("RIME_LLM_GEN_PREEDIT") ~= "0" then
+                    local pre = reuse_word_preedits(env, code, b1.words,
+                                                    seg_start, all)
+                    if not pre then pre = gen_preedit(env, code, b1.words) end
+                    if pre and pre ~= "" then
+                        pcall(function() b1.cand.preedit = pre end)
+                    end
+                end
+                -- 置顶候选不参与 CE 窗口/tail（与生成式组句的 genset 同义）
+                genset = beam_texts
+                local merged = {}
+                for _, bc in ipairs(beam_cands) do
+                    merged[#merged + 1] = bc.cand
+                end
+                for _, c in ipairs(all) do
+                    if not cand_is_sentence(c)
+                            and not beam_texts[c.text] then
+                        merged[#merged + 1] = c
+                    end
+                end
+                all = merged
+            end
+        end
+    end
     -- 句子 CE（2026-11-30 用户定案）：开关**隐含在「LLM 重排组句」档**——
     -- 句子 CE 的唯一用途就是重排组句。当前四模式里：
     --   模式 3（组句 ∧ prefix_confirm=false）= 计算句子 CE 并选优置顶；
@@ -2694,6 +2781,9 @@ return function(translation, env)
     -- 下一键自动回到完整 CE 融合（"选一次 phrase 就有了上文"）。
     local freq_only = (context == "" and prefix_text == "" and gen ~= nil
             and _G.llm_prefix_confirm)
+            -- 统一整句 beam：自带「。，」锚/上文前缀，空上文照常出句；
+            -- 其余引擎候选走 freq_only 融合（无 CE）
+            or (beam_mode and context == "" and prefix_text == "")
     if context == "" and prefix_text == "" and not freq_only then
         if wid then
             _G.llm_write_w(wid, ctx_src, code, context, engine_top, {}, {},
@@ -2777,48 +2867,80 @@ return function(translation, env)
         if fm_set then return fm_set[c] == true end
         return false
     end
-    -- 2026-11-26 用户定案：准入改为 **CE 预算**（CE2+CE3 的 token 数）。
-    --   * 层1 序扫描；1-token 候选免费（CE1 已够），全部入选；
-    --   * 多 token 候选花 min(ntok,3)−1 预算（2-token 花 1、3+ 花 2），
-    --     预算不足则跳过（进 tail，不评分、不参与首位竞争）；
-    --   * 不再区分首/次 token 行数（解码行数由打分器按 token 前缀去重）。
-    -- 依据（wiki 字词重放 8k）：B=9 起贴全池上限（2.96%），B=12 = 旧 6 候选
-    -- 成本；B<8 比旧基线差。
-    local budget = cfg.ce_budget or 12
+    -- 2026-12-03 用户定案：准入 = 层1 序前 ce_cands（默认 10，硬上限 16）
+    -- **+ 所有「CE 免费」候选**：
+    --   * 1 token → CE1 来自 ctx 行；
+    --   * 多 token → 所需前缀行（长度 1..min(3,ntok−1)）全部落在前 N 候选
+    --     已 decode 的行集合里；
+    --   免费候选同样进窗参与 CE/融合/排序，不多 decode 一行。与源码版同构。
+    local ncands = cfg.ce_cands or 10
+    if ncands < 1 then ncands = 1 elseif ncands > 16 then ncands = 16 end
     local pool = {}
     for _, e in ipairs(layer1) do
         if not (genset and genset[e.c.text]) then
             pool[#pool + 1] = e
         end
     end
-    local nts = nil
-    if llm and llm.tok_count then
+    local tids = nil
+    if llm and llm.tok_ids then
         local texts = {}
         for i, e in ipairs(pool) do texts[i] = e.c.text end
-        local ok, r = pcall(llm.tok_count, texts)
-        if ok and type(r) == "table" then nts = r end
+        local ok, r = pcall(llm.tok_ids, texts)
+        if ok and type(r) == "table" then tids = r end
     end
-    local rem = budget
+    local function prefkey(ids, d)
+        local k = {}
+        for i = 1, d do k[i] = tostring(ids[i]) end
+        return table.concat(k, ",")
+    end
+    local rows = {}
+    local win_sel = {}
+    local nsel = 0
     for _, e in ipairs(pool) do
+        if nsel >= ncands then break end
         local t = e.c.text
         if not win_seen[t] then
-            local n = nts and tonumber(nts[t]) or nil
-            local cost
-            if n and n >= 1 then
-                cost = math.max(0, math.min(n, 3) - 1)
-            else
-                -- tok_count 不可用（旧 DLL）时的保守估计：按字数，≤3 字视作
-                -- 2-token（花 1），>3 字视作 3-token（花 2）
-                local len = utf8.len(t) or #t
-                cost = len <= 1 and 0 or (len <= 3 and 1 or 2)
+            win_sel[t] = true
+            nsel = nsel + 1
+            local ids = tids and tids[t]
+            if ids and #ids > 1 then
+                for d = 1, math.min(3, #ids - 1) do
+                    rows[prefkey(ids, d)] = true
+                end
             end
-            if cost <= rem then
-                win_seen[t] = true
-                cands[#cands + 1] = t
-                l1win[#l1win + 1] = t
-                qcodes[t] = cand_query_code(e.c, code, seg_start)
-                rem = rem - cost
+        end
+    end
+    for _, e in ipairs(pool) do
+        local t = e.c.text
+        if not win_seen[t] and not win_sel[t] then
+            local ids = tids and tids[t]
+            local free = false
+            if ids then
+                if #ids <= 1 then
+                    free = true
+                else
+                    free = true
+                    for d = 1, math.min(3, #ids - 1) do
+                        if not rows[prefkey(ids, d)] then
+                            free = false
+                            break
+                        end
+                    end
+                end
+            elseif not (llm and llm.tok_ids) then
+                -- 旧 DLL（无 tok_ids）：只把单字当免费，保守回退
+                free = ((utf8.len(t) or #t) <= 1)
             end
+            if free then win_sel[t] = true end
+        end
+    end
+    for _, e in ipairs(pool) do
+        local t = e.c.text
+        if win_sel[t] and not win_seen[t] then
+            win_seen[t] = true
+            cands[#cands + 1] = t
+            l1win[#l1win + 1] = t
+            qcodes[t] = cand_query_code(e.c, code, seg_start)
         end
     end
     -- 字-音节 CE 偏置（T1 = log P(读音|字)）：本窗准入候选一次算好，融合与
@@ -3333,7 +3455,12 @@ return function(translation, env)
             end
         end
         local out = {}
-        if best_gen then out[#out + 1] = best_gen.cand end
+        if beam_cands then
+            -- 统一整句：候选 1（LLM 句）/ 候选 2（自信前缀 / 第二句）固定置顶
+            for _, bc in ipairs(beam_cands) do out[#out + 1] = bc.cand end
+        elseif best_gen then
+            out[#out + 1] = best_gen.cand
+        end
         -- 显示序（2026-11-27 用户定案）：按**原生类型优先级**分层——
         --   ① span（候选覆盖到的输入字符数 = cand._end - seg_start）降序 = 前长后短；
         --   ② 同 span 内**精确在前、联想/补全在后**（原生 userdb predictive
@@ -3538,7 +3665,11 @@ return function(translation, env)
             w_written = true
         end
         if sent_on then
-            local fg = sent_ce_on and sel_gen or (gen and gen[1])
+            if beam_cands then
+                for _, bc in ipairs(beam_cands) do yield(bc.cand) end
+            end
+            local fg = (not beam_cands)
+                    and (sent_ce_on and sel_gen or (gen and gen[1]))
             if fg then yield(fg.cand) end
             for _, e in ipairs(layer1) do
                 if not (genset and genset[e.c.text]) then yield(e.c) end

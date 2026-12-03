@@ -461,9 +461,9 @@ end
 check("N3 无组句仍 skip ctx_empty",
       _G.llm_pending_confirm == nil and saw_ctx_empty)
 
--- ── N4：无上文 + N-gram 开关关 → 保持旧行为（skip ctx_empty）────────
--- 2026-11-24 单开关：前缀自动确认并入 ngram_group（旧键 prefix_confirm
--- 读取端忽略），关组句即关确认，freq_only 不再生效。
+-- ── N4：无上文 + N-gram 开关关（模式 1 = 统一整句 beam 档）────────────
+-- 2026-12-03：模式 1 由 LLM beam 出句（自带「。，」锚/上文前缀），空上文照常
+-- 融合（freq_only），不再 skip ctx_empty——旧「关组句即关 freq_only」废止。
 GEN = gen5("的", 2, { "的天气很好", "的天气真热", "的天启", "的天气", "的天气啊" })
 _G.llm_pending_confirm = nil
 run({ mkc("的", 0, 2), mkc("得", 0, 2), mkc("的天气", 0, 8) },
@@ -472,8 +472,8 @@ saw_ctx_empty = false
 for _, ln in ipairs(LIVE) do
   if ln:find("|ctx_empty|", 1, true) then saw_ctx_empty = true end
 end
-check("N4 组句关时不走 freq_only",
-      _G.llm_pending_confirm == nil and saw_ctx_empty)
+check("N4 模式1（beam 档）空上文走 freq_only",
+      _G.llm_pending_confirm == nil and not saw_ctx_empty)
 
 -- ── P：组句候选 preedit（音节分隔，2026-11-28 / 逐词复用 2026-11-30）──
 -- P1 无逐词引擎 preedit → 自建（词边界 + 词内 DP；冒烟无 syll 表 →

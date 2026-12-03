@@ -45,6 +45,10 @@ extern "C" {
 // eval/tools/sentence_gen_gram.py 的生产移植）
 #include "ngram.h"
 
+// 统一整句模式：LLM beam（2026-12-03 用户定案，与源码版 llm_beam.{h,cc}
+// 同构；插件版无 RimeLattice，自建全拼 + 简拼音节格）
+#include "llm_beam.h"
+
 // ============================================================
 // 配置默认值
 // ============================================================
@@ -73,13 +77,15 @@ static std::vector<llama_token> tokenize(const char * text);  // fwd（warmup �
 static int          g_min_tokens      = 1;
 static int          g_max_ctx_tokens  = 10; // tok=10 准确率 93.4%，10→17 收益仅 +1.1pp 但延迟翻倍
 static int          g_n_threads       = 4;  // 默认=GGML 默认; 可用 bench_threads 实测后配置
-static int          g_n_ctx           = 512; // 3-token 与整句 CE 共用同一 context（2026-11-23 合并）：
+static int          g_n_ctx           = 2048; // 2026-12-03：CE1-4 前缀树 ≤ 3×候选行，
+                                              //   与源码版同值（历史 512）：
                                               //   短路径 11 seq × (ctx10+cand2) = 132；
                                               //   整句 1 ctx + 5 × (ctx10+cand48) ≈ 300
                                               //   512 两者都够，且整句可直接复用 seq0 的 prep
                                               // 历史：128 为 3-token 单独口径（64 时 S2 恒 ~100ms
                                               //   vs 128 的 ~40ms，真机日志实证）
-static int          g_n_seq_max       = 20;  // 模板 seq 0 + worker seq（2026-11-26:
+static int          g_n_seq_max       = 64;  // 2026-12-03：CE1-4 前缀树 ≤ 3×16 行 + seq0
+                                             //   （历史 20：3-token 口径）
                                              //   CE 预算 12 时不同首 token 行 ≤12，
                                              //   改 20 留余量；KV cell 与 seq 数无关）
 
@@ -94,7 +100,10 @@ static int          g_n_seq_max       = 20;  // 模板 seq 0 + worker seq（2026
 // 2026-11-14 默认模型改 Qwen2.5-0.5B 后重标定（用户域 34k + wiki 池化
 // 180k 网格 w2×w3×β, 偶半选→奇半验四半区一致）: (1.0, 1.10, 0.60)
 // + β 12→14（calibrate_model_05b, τ=400 词频侧与模型无关不动）。
-static constexpr double kCeW1 = 1.0, kCeW2 = 1.10, kCeW3 = 0.60;
+// 2026-12-03：CE1-4 + 尾长项（与源码版同口径；12L Q4 pdsp wiki 60k 双半
+// OOF：wrong 3.467%→3.433%）。与源码版 kCeW/kCeTailW 逐值一致。
+static constexpr double kCeW1 = 1.0, kCeW2 = 1.10, kCeW3 = 0.60,
+                        kCeW4 = 0.45, kCeTailW = 0.20;
 
 // ============================================================
 // 模型状态
@@ -1106,6 +1115,10 @@ static void load_model_async() {
             }
         }
 
+        // 统一整句 beam：只预建词表/读音 trie（不建 context，整句模式首次
+        // 调用时懒创建）；词表不符（非 36,864）自动停用。放在 g_loaded 之前
+        // ——否则 Lua 侧 is_ready 已为真而 beam 尚未就绪，首键回退原生句。
+        rime_llm_beam::Beam::Instance().Init(g_model, g_vocab, n_thr);
         g_loaded.store(true);
         g_loading.store(false);
         reset_prefix_state();
@@ -1125,6 +1138,8 @@ static void unload_model() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_loaded.load() || g_model || g_ctx) {
+        // beam context 必须先于 model 释放
+        rime_llm_beam::Beam::Instance().Shutdown();
         if (g_ctx) { llama_free(g_ctx); g_ctx = nullptr; }
         if (g_model) { llama_model_free(g_model); g_model = nullptr; }
         g_vocab = nullptr;
@@ -1668,6 +1683,7 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
     }
 
     bool step2_ok = false;
+    bool step3_ok = false;
     if (U > 0) {
         auto ts2_0 = std::chrono::high_resolution_clock::now();
         // KV copy ctx (seq 0) → 每个 step2 行一条 worker seq
@@ -1787,6 +1803,7 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
         llama_batch_free(b3);
         auto ts3_1 = std::chrono::high_resolution_clock::now();
         ms3 = std::chrono::duration<double, std::milli>(ts3_1 - ts3_0).count();
+        step3_ok = true;
     } else if (V > 0) {
         // step2 失败：idx3 候选直接置哨兵（旧实现跟随一次必败 decode，结果相同）
         for (auto& r : rows3)
@@ -1794,6 +1811,106 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
         if (ce3_out)
             for (auto& r : rows3)
                 for (int ci : r.cands) (*ce3_out)[ci] = {NAN, NAN, NAN};
+    }
+
+    // ---- Step 4（2026-12-03，CE1-4 口径，与源码版逐行同构）----
+    // 前缀 (c0,c1,c2) 去重，seq 复用 step3 行；行数 ≤ 候选数。
+    {
+        std::vector<int> idx4;
+        for (int i = 0; i < n_cands; i++)
+            if ((int)cands[i].size() >= 4) idx4.push_back(i);
+        if (!idx4.empty() && step3_ok) {
+            if (cancelled()) {
+                auto *mem0 = llama_get_memory(g_ctx);
+                for (int s = 1; s <= seq_top; s++)
+                    llama_memory_seq_rm(mem0, s, 0, -1);
+                return false;
+            }
+            auto ts4_0 = std::chrono::high_resolution_clock::now();
+            struct Row4 { int base; llama_token tok2; std::vector<int> cands; int seq; };
+            std::vector<Row4> rows4;
+            for (int ci : idx4) {
+                int base = -1;
+                for (int v = 0; v < V; v++) {
+                    const Row3& r3 = rows3[v];
+                    if (r3.base >= 0 && r2_tok[r3.base] == cands[ci][0] &&
+                        r3.tok1 == cands[ci][1]) { base = v; break; }
+                }
+                int w = 0;
+                while (w < (int)rows4.size() &&
+                       !(rows4[w].base == base && rows4[w].tok2 == cands[ci][2]))
+                    w++;
+                if (w == (int)rows4.size())
+                    rows4.push_back({base, cands[ci][2], {}, 0});
+                rows4[w].cands.push_back(ci);
+            }
+            for (size_t w = 0; w < rows4.size();) {
+                if (rows4[w].base < 0) {
+                    for (int ci : rows4[w].cands) ce_sum[ci] = -1e10;
+                    rows4.erase(rows4.begin() + (long)w);
+                } else {
+                    ++w;
+                }
+            }
+            const int R4 = (int)rows4.size();
+            if (R4 > 0) {
+                std::vector<int> base_cnt(V, 0);
+                int fresh = seq_top;
+                for (auto& r : rows4) {
+                    if (++base_cnt[r.base] == 1) {
+                        r.seq = rows3[r.base].seq;   // ctx+c0+c1 已解码
+                    } else {
+                        r.seq = ++fresh;
+                        llama_memory_seq_cp(llama_get_memory(g_ctx),
+                                            rows3[r.base].seq, r.seq, 0, -1);
+                    }
+                }
+                seq_top = fresh;
+                llama_batch b4 = llama_batch_init(R4, 0, R4);
+                for (int w = 0; w < R4; w++) {
+                    b4.token[w] = rows4[w].tok2;
+                    b4.pos[w] = ctx_len + 2;
+                    b4.n_seq_id[w] = 1;
+                    b4.seq_id[w][0] = rows4[w].seq;
+                    b4.logits[w] = 1;
+                }
+                b4.n_tokens = R4;
+                if (llama_decode(g_ctx, b4) == 0) {
+                    for (int w = 0; w < R4; w++) {
+                        const double* cl = llama_get_ce_lse(g_ctx, w);
+                        float* l = llama_get_logits_ith(g_ctx, w);
+                        if (!cl || !l) {
+                            for (int ci : rows4[w].cands) ce_sum[ci] = -1e10;
+                            continue;
+                        }
+                        const float rm = (float)cl[0];
+                        const double rlse = cl[1];
+                        for (int ci : rows4[w].cands) {
+                            double c4 = -((double)(l[cands[ci][3]] - rm) - rlse);
+                            ce_sum[ci] += kCeW4 * c4;
+                        }
+                    }
+                } else {
+                    for (auto& r : rows4)
+                        for (int ci : r.cands) ce_sum[ci] = -1e10;
+                    log_msg("WARN: step4 decode failed");
+                    g_prep_ready = false;
+                }
+                llama_batch_free(b4);
+            }
+            auto ts4_1 = std::chrono::high_resolution_clock::now();
+            // S3 计时累加 step4（同一前缀链）
+            ms3 += std::chrono::duration<double, std::milli>(ts4_1 - ts4_0).count();
+        } else if (!idx4.empty()) {
+            for (int ci : idx4) ce_sum[ci] = -1e10;
+        }
+    }
+
+    // 尾长项（2026-12-03）：>4 token 的尾部不再 decode，线性补偿
+    for (int i = 0; i < n_cands; i++) {
+        if (ce_sum[i] <= -1e9) continue;
+        const int nt = (int)cands[i].size();
+        if (nt > 4) ce_sum[i] += kCeTailW * (double)(nt - 4);
     }
 
     // ---- worker 序列 KV 清理（2026-09-04 修"推理自停"根因，与源码版同步）----
@@ -1846,7 +1963,7 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
 // 被清一次（增量复用失效），提交后预热的重置也会被下一窗整句 CE 抹掉。
 // 现在 BOS 走 kSentBaseSeq（n_seq_max=20 的最后一格），候选仍用 1..n。
 // ============================================================
-static constexpr int kSentBaseSeq = 19;   // n_seq_max=20 的最后一格
+static constexpr int kSentBaseSeq = 63;   // n_seq_max=64 的最后一格（与 worker 1..62 隔离）
 static bool g_sent_base_ready = false;
 static std::vector<llama_token> g_sent_base_ctx;
 static std::vector<float> g_sent_base_logits;
@@ -2885,6 +3002,34 @@ static int lua_tok_count(lua_State * L) {
     return 1;
 }
 
+// llm.tok_ids(texts) → { [text] = {id,...} }：token id 序列（不 decode）。
+// 2026-12-03：过滤侧按「前 ce_cands + CE 免费候选」选窗——免费判定需要
+// 前缀行（token id 序列）而非仅 token 数。
+static int lua_tok_ids(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int n = (int)luaL_len(L, 1);
+    if (n > 96) n = 96;
+    lua_newtable(L);
+    for (int i = 1; i <= n; i++) {
+        lua_rawgeti(L, 1, i);
+        const char *s = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        const char *key = (s && *s) ? s : "";
+        lua_pushstring(L, key);
+        if (s && *s) {
+            auto ids = tokenize(s);
+            lua_createtable(L, (int)ids.size(), 0);
+            for (size_t k = 0; k < ids.size(); k++)
+                lua_pushinteger(L, (lua_Integer)ids[k]),
+                    lua_rawseti(L, -2, (int)k + 1);
+        } else {
+            lua_newtable(L);
+        }
+        lua_settable(L, -3);
+    }
+    return 1;
+}
+
 static int lua_is_ready(lua_State * L) {
     lua_pushboolean(L, g_loaded.load() ? 1 : 0);
     return 1;
@@ -3270,6 +3415,61 @@ int lua_ngram_sentences_cached(lua_State *L) {
   }
   return ngram_push_sentences(L, out);
 }
+
+// llm.beam_sentences(code, ctx) → 表 或 nil（2026-12-03 统一整句模式）
+//   候选 1 = beam 首选满句；候选 2 由 Lua 侧决定（全自信时第二句 / 不全
+//   自信时最长自信前缀）。字段：
+//     { ok, full_confident, prefix, prefix_end, n_tokens, ms,
+//       sentences = { { text, score, words = { { w = 词, e = 码偏移 } } } } }
+//   模型未就绪 / 非 12L 词表 / 码不可达 → nil（Lua 回退原生句）。
+int lua_beam_sentences(lua_State *L) {
+  const char *code = luaL_checkstring(L, 1);
+  const char *ctx = luaL_optstring(L, 2, "");
+  if (!g_loaded.load() || !rime_llm_beam::Beam::Instance().ready()) {
+    lua_pushnil(L);
+    return 1;
+  }
+  rime_llm_beam::Result r;
+  if (!rime_llm_beam::Beam::Instance().Run(code, ctx, nullptr, &r) || !r.ok) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_newtable(L);
+  lua_pushboolean(L, 1);
+  lua_setfield(L, -2, "ok");
+  lua_pushboolean(L, r.full_confident ? 1 : 0);
+  lua_setfield(L, -2, "full_confident");
+  lua_pushstring(L, r.prefix.c_str());
+  lua_setfield(L, -2, "prefix");
+  lua_pushinteger(L, (lua_Integer)r.prefix_end);
+  lua_setfield(L, -2, "prefix_end");
+  lua_pushinteger(L, (lua_Integer)r.n_tokens);
+  lua_setfield(L, -2, "n_tokens");
+  lua_pushnumber(L, (lua_Number)r.ms);
+  lua_setfield(L, -2, "ms");
+  lua_newtable(L);
+  for (size_t i = 0; i < r.sentences.size(); i++) {
+    const rime_llm_beam::Sentence &s = r.sentences[i];
+    lua_newtable(L);
+    lua_pushstring(L, s.text.c_str());
+    lua_setfield(L, -2, "text");
+    lua_pushnumber(L, (lua_Number)s.score);
+    lua_setfield(L, -2, "score");
+    lua_newtable(L);
+    for (size_t j = 0; j < s.words.size(); j++) {
+      lua_newtable(L);
+      lua_pushstring(L, s.words[j].text.c_str());
+      lua_setfield(L, -2, "w");
+      lua_pushinteger(L, (lua_Integer)s.words[j].code_end);
+      lua_setfield(L, -2, "e");
+      lua_rawseti(L, -2, (lua_Integer)j + 1);
+    }
+    lua_setfield(L, -2, "words");
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_setfield(L, -2, "sentences");
+  return 1;
+}
 }  // namespace
 
 // ============================================================
@@ -3298,6 +3498,8 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     lua_setfield(L, -2, "is_ready");
     lua_pushcfunction(L, lua_tok_count);
     lua_setfield(L, -2, "tok_count");
+    lua_pushcfunction(L, lua_tok_ids);
+    lua_setfield(L, -2, "tok_ids");
 
     // 光标上文旁路（2026-09-10 三层上文前两层）：函数注册与 score/prepare
     // 同款（setfield 直挂，不走 __newindex 属性语义）
@@ -3340,6 +3542,10 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     lua_setfield(L, -2, "ngram_sentences_cached");
     lua_pushcfunction(L, lua_ngram_status);
     lua_setfield(L, -2, "ngram_status");
+
+    // 统一整句 LLM beam（2026-12-03）：候选 1/2 直接出句
+    lua_pushcfunction(L, lua_beam_sentences);
+    lua_setfield(L, -2, "beam_sentences");
 
     // 目录确保（2026-11-21）：llm_rerank 子目录收纳记录文件，lua 侧
     // 迁移/首写前调用（rime-lua 无 mkdir）
