@@ -2547,8 +2547,9 @@ return function(translation, env)
     local gen = nil
     local genset = nil   -- 只放"显示置顶"的那 1 条组句文本（2026-11-24 定案）
     -- ═══ 统一整句模式：LLM beam（2026-12-03 用户定案，与源码版同构）═══
-    -- 候选 1 = beam 首选满句；候选 2 = 整句自信时的第二句 / 不全自信时的
-    -- 最长自信前缀（可跨多个 token/词；选中只上屏前缀、余码继续组合）。
+    -- 候选 1 = beam 首选满句；候选 2 = 不全自信时的最长自信前缀（可跨多个
+    -- token/词；选中只上屏前缀、余码继续组合）。**全自信时只显示候选 1**
+    -- （2026-12-03 用户定案：两条满句会把长句候选框撑得过长）。
     -- 两者固定置顶、不参与 CE 窗口/tail；引擎原生 sentence 在有 beam 句时
     -- 不显示。仅模式 1（整句 ∧ 非 ngram 组句档）；beam 不可用（模型未就绪/
     -- 非 12L 词表/码不可达）→ 回退既有原生句路径。
@@ -2579,7 +2580,9 @@ return function(translation, env)
                 if not br.full_confident and type(br.prefix) == "string"
                         and br.prefix ~= "" and (br.prefix_end or 0) > 0
                         and br.prefix_end < #code then
-                    -- 不全自信：最长自信（严格）前缀——按词路径裁剪
+                    -- 不全自信：最长自信（严格）前缀——按词路径裁剪。
+                    -- 2026-12-03 用户定案：全自信时只显示候选 1（第二句会把
+                    -- 长句的候选框撑得过长），不再出第二句。
                     local pw = {}
                     for _, w in ipairs(top.words or {}) do
                         if type(w.e) ~= "number" or w.e > br.prefix_end then
@@ -2588,10 +2591,6 @@ return function(translation, env)
                         pw[#pw + 1] = w
                     end
                     b2 = mk(br.prefix_end, br.prefix, pw)
-                elseif br.sentences[2]
-                        and br.sentences[2].text ~= top.text then
-                    b2 = mk(#code, br.sentences[2].text,
-                            br.sentences[2].words)
                 end
                 beam_cands = { b1 }
                 beam_texts = { [b1.text] = true }

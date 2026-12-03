@@ -102,19 +102,22 @@ local function run(cands, input, seg, ctx)
   return OUT
 end
 
--- A：jintiantianqi 全自信 → 候选 1 = 今天天气，候选 2 = 第二句
+-- A：jintiantianqi 全自信 → 候选 1 = 今天天气；**只显示 1 条 beam 句**
+-- （2026-12-03 用户定案：不再出第二句，避免两条满句撑宽候选框）
 run({ mkc("今天天气", 0, 13), mkc("今天天起", 0, 13),
       mkc("今天", 0, 7), mkc("天气", 7, 13) }, "jintiantianqi", 13)
 check("A1 候选 1 = beam 首选句", OUT[1] and OUT[1].text == "今天天气",
       OUT[1] and OUT[1].text)
 check("A2 候选 1 满覆盖", OUT[1] and OUT[1].start == 0 and OUT[1]._end == 13)
-check("A3 候选 2 = 第二句（全自信）",
-      OUT[2] and OUT[2].text == "今天天起" and OUT[2]._end == 13,
-      OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
+local nbeam = 0
+for _, c in ipairs(OUT) do
+  if c.type == "ngram_group" then nbeam = nbeam + 1 end
+end
+check("A3 全自信只显示 1 条 beam 句", nbeam == 1, "nbeam=" .. nbeam)
 local win = (_G.llm_last_window and _G.llm_last_window.window) or {}
 local inwin = false
 for _, t in ipairs(win) do
-  if t == "今天天气" or t == "今天天起" then inwin = true end
+  if t == "今天天气" then inwin = true end   -- beam 候选 1 不进 CE 窗
 end
 check("A4 beam 文本不进 CE 窗", not inwin, table.concat(win, ","))
 

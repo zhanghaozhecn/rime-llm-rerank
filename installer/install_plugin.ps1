@@ -14,7 +14,7 @@
 #   参数读写选中方案的 llm_rerank 配置节，保存后自动重新部署（两版配置节相同）。
 # CLI：-CliAction status|install|copy-files|schema-add|schema-remove|download-model|bench
 #      -SchemaName pdsp.schema.yaml -ModelPath d:\gguf_models\xxx.gguf（可选，写入配置）
-#      bench = 线程数实测（起点 4 / 终点 8；t_cand = -BenchCands 个 3-token 候选的
+#      bench = 线程数实测（起点 4 / 终点 8；t_cand = 10 个 4-token 候选的
 #              候选段延迟；本机不足 5 线程不实测，直接取最大线程数）
 # 设计（2026-08-25 定稿）：安装器只做 文件操作 + schema 加/去 LLM 组件行（幂等）。
 # 不碰注册表、不调 WeaselSetup、不做还原（切换 = 重装小狼毫 + 换原始方案配置）。
@@ -24,7 +24,7 @@ param(
   [string]$SchemaName = "",
   [string]$ModelPath = "",
   [int]$BenchTrials = 41,       # 线程数实测：每档计时次数（GUI/CLI 默认 41 ≈ 30 秒）
-  [int]$BenchCands = 0          # 线程数实测：候选数（0 = 用方案/GUI 里的 max_candidates，缺省 6）
+  [int]$BenchCands = 0          # 兼容旧参数；标准测试固定 10 个 4-token 候选（2026-12-03）
 )
 
 $ErrorActionPreference = "Stop"
@@ -943,36 +943,23 @@ function Download-NgramAction($Log) {
   & $Log "完成。"
 }
 
-# ── 线程数实测（2026-10-01 用户定案；2026-11-19 口径改 t_cand）──────────
+# ── 线程数实测（2026-10-01 用户定案；2026-12-03 口径 = 10×4token）────────
 # 起点 4 线程、终点 8 线程；本机不足 5 逻辑核**不实测**，直接取最大线程数。
-# 指标 = t_cand：候选段两次 decode（k 个 3-token 候选，首 token 互异，
-# 预填充不计），k = 界面上「参与打分的候选数」当前值（--cands）。
+# 指标 = t_cand：候选段三次 decode（**标准测试固定 10 个 4-token 候选**
+# （CE2+CE3+CE4），首 token 互异，预填充不计）——2026-12-03 用户定案，
+# 与 ce_cands 输入框解耦；`--cands` 仍可手工覆盖 bench_threads.exe。
 # 推荐规则本体在 bench_threads.exe 内（它打 `[RESULT]` 机器可读行），本脚本与
 # 两版 GUI 都只做「起进程 → 读结果文件 → 显示/回填」，避免两版各写一套规则。
 $BenchMinCores = 5        # 逻辑核 < 5 → 不实测，直接取最大线程数
 $BenchTrialsDef = 41      # 每档计时次数（41 × 5 档 ≈ 30 秒）
-$BenchCandsDef = 10       # 候选数缺省 = ce_cands 默认 10
-$BenchCandsMax = 32       # 与 bench_threads 的钳位一致
+$BenchCandsDef = 10       # 标准测试：10 个 4-token 候选（2026-12-03）
 $BENCH_TMP = Join-Path $env:TEMP "rime_llm_bench_result.txt"
 $BENCH_PID = Join-Path $env:TEMP "rime_llm_bench.pid"
 $BENCH_LOG = Join-Path $env:TEMP "rime_llm_bench_stdout.txt"
 if ($BenchTrials -le 0) { $BenchTrials = $BenchTrialsDef }   # GUI / CLI 共用的每档次数
 
-# 候选数：界面/CLI 值缺省或非法时回退 6，上限与 bench_threads 一致（32）。
-function Budget-ToCands([string]$s) {
-  $n = 0
-  if ([int]::TryParse($s, [ref]$n) -and $n -gt 0) {
-    return [int][math]::Max(1, [math]::Floor($n / 2))
-  }
-  return $BenchCandsDef
-}
-
+# 标准测试候选数固定 10（2026-12-03 用户定案）；参数保留用于打印/兼容。
 function Get-BenchCands([string]$raw) {
-  $n = 0
-  if ([int]::TryParse(("$raw").Trim(), [ref]$n) -and $n -ge 1) {
-    if ($n -gt $BenchCandsMax) { return $BenchCandsMax }
-    return $n
-  }
   return $BenchCandsDef
 }
 
@@ -1054,7 +1041,7 @@ function Stop-StaleBench {
 
 # 线程数实测（CLI = -CliAction bench；GUI 走同一套探测/规则，只是把推荐值回填输入框）
 function Bench-Action([string]$modelPath, [int]$trials, [int]$cands, $Log) {
-  & $Log "── 线程数实测（4~8 线程；t_cand = $cands 个 3-token 候选的候选段；本机不足 $BenchMinCores 线程不实测）──"
+  & $Log "── 线程数实测（4~8 线程；t_cand = 10 个 4-token 候选的候选段；本机不足 $BenchMinCores 线程不实测）──"
   $cores = Get-LogicalCores
   if ($cores -lt $BenchMinCores) {
     & $Log "本机逻辑核 $cores（不足 $BenchMinCores）→ 不做实测，直接推荐最大线程数 $cores"
@@ -1094,7 +1081,7 @@ function Bench-Action([string]$modelPath, [int]$trials, [int]$cands, $Log) {
   $lines = @($text -split "`r?`n" | Where-Object { $_ -match '^\s*thr=' })
   while ($off -lt $lines.Count) { & $Log ("  " + $lines[$off].Trim()); $off++ }
   & $Log $r.Line
-  & $Log "推荐 CPU 线程数 = $($r.Rec)（t_cand $($r.RecMs) ms = $cands 个 3-token 候选；最优 $($r.BestMs) ms @ $($r.Best) 线程，物理核 $($r.Phys)）"
+  & $Log "推荐 CPU 线程数 = $($r.Rec)（t_cand $($r.RecMs) ms = 10 个 4-token 候选；最优 $($r.BestMs) ms @ $($r.Best) 线程，物理核 $($r.Phys)）"
   & $Log "在方案 llm_rerank 里设 cpu_cores: $($r.Rec)，然后重新部署（GUI 点『实测线程数』可直接采用）"
   return $r.Rec
 }
@@ -1202,10 +1189,10 @@ function Run-InstallerGui {
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n整句模式开启时本项固定为 .{2,}（输入框锁定）。"
   $tipMaxCand = "评分候选数 ce_cands（默认 10，硬上限 16）：层1 词频序前 N 个候选`n计算完整 CE1-4（+ 尾长项）；这 N 个之外，所有 CE 免费候选`n（1 token 或所需前缀行已算）也进窗参与融合排序。"
   $tipCores = "推理用的 CPU 线程数（默认 4）。不要超过本机物理核；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
-  $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 当前「候选数」个 3-token 候选的候选段延迟，预填充不计；`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
+  $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 标准测试 10 个 4-token 候选（CE2+CE3+CE4）的候选段延迟，预填充不计；`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n开启后编码匹配固定为 .{2,}（2 码起参与重排，输入框锁定）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
   $tipNgram = "N-gram 组句候选 ngram_group（默认关闭；只在整句模式开启、方案输出简体时生效）。`n用万象 LTS 语言模型 + 词库生成整句候选（top-20），候选窗只显示首选 1 条。`n**本开关同时包含「前缀自动确认」**（2026-11-24 合并：确认信号只有组句前导词一条来源）：`n组句前导词概率 ≥0.95、且该词就是窗口融合序第 1 名（span/文本一致；确认后剩余 ≥2 音节，`n单字前导词例外 ≥1）时，下一次按键/刷新自动把它选入组合区（截段重译剩余码，不上屏）；`n误确认按退格即可回退。无上文时按词频序判同一条规则。`n需要资产：用户文件夹\llm_ngram\wanxiang-lts-zh-hans.gram（约 391 MB）`n+ llm_ngram\dicts\（六个词库）；缺失时自动关闭（60 秒后重试），不影响其它功能。"
-  $tipMode = "模式（互斥单选；2026-11-30 定案，2026-12-03 模式 1 换 LLM beam）：`n· 字词：只对单个词做 LLM 3-token 重排（默认）。`n· 整句（LLM Beam 组句）：LLM Route A beam 直接出句——候选 1 = 首选满句，`n  候选 2 = 整句自信时的第二句 / 不全自信时的最长自信前缀（可跨多个 token/词；`n  选中只上屏前缀、余码继续组合）。不使用 ngram/句子 CE/前缀自动确认。`n  无需万象资产（模型自带词级读音表）。`n· 整句（ngram+LLM重排组句）：启用万象 N-gram 组句，组句候选按整句 CE 选优置顶；`n  不做前缀自动确认。`n· 整句（ngram+前缀自动选择）：组句 + 前缀自动确认；本档不计算句子 CE（显示仍 ngram 序首选）。两档在合并验证前分开。`nN-gram 两档需要万象资产（用户文件夹\llm_ngram\，约 421 MB）。"
+  $tipMode = "模式（互斥单选；2026-11-30 定案，2026-12-03 模式 1 换 LLM beam）：`n· 字词：只对单个词做 LLM 3-token 重排（默认）。`n· 整句（LLM Beam 组句）：LLM Route A beam 直接出句——候选 1 = 首选满句，`n  候选 2 = 不全自信时的最长自信前缀（可跨多个 token/词；选中只上屏前缀、`n  余码继续组合）；**全自信时只显示候选 1**（避免两条满句撑宽候选框）。`n  不使用 ngram/句子 CE/前缀自动确认。无需万象资产（模型自带词级读音表）。`n· 整句（ngram+LLM重排组句）：启用万象 N-gram 组句，组句候选按整句 CE 选优置顶；`n  不做前缀自动确认。`n· 整句（ngram+前缀自动选择）：组句 + 前缀自动确认；本档不计算句子 CE（显示仍 ngram 序首选）。两档在合并验证前分开。`nN-gram 两档需要万象资产（用户文件夹\llm_ngram\，约 421 MB）。"
   $tipDebug = "诊断日志：开启后每次重排都往用户文件夹的 llm_rerank\<方案> 子目录写`nrime_llm_debug.txt（逐候选 CE / 词频 / 词长与名次变化；语料/账本/词码对同目录，按方案隔离）。排障用，平时关闭。`n实时调试窗口：插件版随『复制文件』装到 Rime 用户文件夹`nllm_rerank\viewer\open_debug_window.bat；源码版走托盘「LLM 设置+调试」。"
   $tipSave = "把上面的参数写进选中方案的 llm_rerank 配置节（键名与 yaml 里相同），`n随后自动重新部署生效。`n方案还没接入（缺配置节 / 缺组件行 / 残留另一版组件行）时，`n本按钮会先剥净再补齐组件行 + 写入配置节（原「接入 LLM」已并入这里）。"
   $tipScheme = "配置就写在选中的方案文件里。下拉列出**用户文件夹** %APPDATA%\Rime 与`n**程序文件夹** <小狼毫目录>\data（预装方案，带「（程序）」后缀）两处的 *.schema.yaml；`n**打开下拉即重扫两处**（外部新增/删除方案后无需手动刷新），界面无改动时还会重读当前文件。`n预装方案在写入前会自动复制到用户文件夹（Rime 解析顺序：用户文件夹优先）。"
@@ -1793,8 +1780,8 @@ function Run-InstallerGui {
     }
     Remove-Item $BENCH_TMP -Force -ErrorAction SilentlyContinue
     [void]$script:BenchText.Clear()
-    # 线程实测的候选数 = 当前「评分候选数」（ce_cands），让 t_cand 与即将
-    # 保存的推理规模一致。
+    # 线程实测的候选数 = 标准测试固定 10 个 4-token 候选（2026-12-03 用户
+    # 定案；与「评分候选数」输入框解耦，保证不同配置下的延迟可比）。
     $cands = Get-BenchCands ([string]$txtMaxCand.Text)
     try {
       $argList = @("--out", "`"$BENCH_TMP`"", "--trials", "$BenchTrials", "--cands", "$cands", "--no-wait", "`"$model`"")
@@ -1809,7 +1796,7 @@ function Run-InstallerGui {
       return
     }
     $btnBench.Enabled = $false
-    $lblParamStatus.Text = "实测中…（4~$([Math]::Min($cores, 8)) 线程 × $BenchTrials 次，t_cand = $cands 个候选，约 30 秒，期间请勿打字）"
+    $lblParamStatus.Text = "实测中…（4~$([Math]::Min($cores, 8)) 线程 × $BenchTrials 次，t_cand = 10 个 4-token 候选，约 30 秒，期间请勿打字）"
     $BenchTimer.Start()
   }
 
@@ -1838,7 +1825,7 @@ function Run-InstallerGui {
       $lblParamStatus.Text = "本机不足 $BenchMinCores 线程，已直接填入最大线程数 $($r.Rec)（点『保存并生效』应用）"
       return
     }
-    $msg = "本机实测（t_cand = $($r.Cands) 个 3-token 候选的候选段毫秒数，越小越快）：`n`n$($r.Table)`n`n" +
+    $msg = "本机实测（t_cand = 10 个 4-token 候选的候选段毫秒数，越小越快）：`n`n$($r.Table)`n`n" +
            "推荐 CPU 线程数 = $($r.Rec)（t_cand $($r.RecMs) ms；最优 $($r.BestMs) ms @ $($r.Best) 线程，物理核 $($r.Phys)）。`n`n" +
            "采用该值吗？（采用后点『保存并生效』应用）"
     $ans = [System.Windows.Forms.MessageBox]::Show($msg, "线程数实测 — 推荐值",
