@@ -27,7 +27,9 @@ namespace {
 constexpr float kLogZ = 12.521881f;
 constexpr int kMaxDepth = 5;    // token 读音音节数上限（词表实际最大 4）
 constexpr int kMaxSurfSpan = 6; // 贪心分词单 token 最大字数
-constexpr int kMaxSeqs = 256;   // beam 逐候选 seq 上限（与 Route A 原型同）
+// beam 逐候选 seq 上限 = llama LLAMA_MAX_SEQ（硬上限 256，不能调大）。
+// 长码的 parent seq 累积由 PruneSeqs 按预算裁剪（2026-12-03 长句断言修）。
+constexpr int kMaxSeqs = 256;
 
 struct TrieNode {
   std::unordered_map<std::string, int> child;
@@ -89,12 +91,22 @@ struct BeamCache {
   // 前缀 logits（与 ctx 绑定）：增量时重做 root 展开，补上「追加字符后才
   // 完整」的 0 起点长词边（如 中华人民 0→14），否则冷/增量会分叉。
   std::vector<float> root_logits;
+  // 每位置活性前缀快照（text, lm），置信 p_j 用。增量时冻结区（< reuse_until）
+  // 的位置本键不再重算 → 直接复用上一轮快照，否则自信前缀会比冷算短一档。
+  std::vector<std::vector<std::pair<std::string, double>>> pos_hyps;
 };
 
-std::string state_key(int pos, const std::string &text) {
+std::string state_key(int pos, const std::vector<uint32_t> &tseq) {
+  // 2026-12-03 修：键必须含 **token 序列**而不只是表面文本——同一表面文本
+  // 可能有多种分词（中+华 vs 中华），KV/logits 不同；按文本复用会把别的
+  // 分词的状态塞给当前路径，后续 token 的 logprob 偏 ~0.5 nats（实测
+  // zhonghuarenming 增量前缀 0.777 vs 冷算 0.815，跨 τ=0.8 分叉）。
   std::string k = std::to_string(pos);
   k.push_back('\x1f');
-  k += text;
+  for (size_t i = 0; i < tseq.size(); i++) {
+    if (i) k.push_back(',');
+    k += std::to_string(tseq[i]);
+  }
   return k;
 }
 
@@ -193,7 +205,7 @@ struct Beam::Impl {
   int max_syl = 6;
   int closure_ids[4] = {-1, -1, -1, -1};
   int beam = 8;
-  float conf_tau = 0.5f;   // 前缀概率质量阈值（>0）；<0 = 回退边距规则
+  float conf_tau = 0.99f;  // 前缀概率质量阈值（>0）；<0 = 回退边距规则
   float conf_delta = 3.0f; // 边距规则阈值（调试用）
   int ctx_size = 4096;
   llama_context *ctx = nullptr;
@@ -234,22 +246,47 @@ struct Beam::Impl {
     max_seq = 1;
   }
 
-  void PruneSeqs(const std::vector<std::vector<std::pair<int, CacheHyp>>> &out,
+  // 缓存全量入边后，保留的 parent seq 会随码长累积（每位置 ≤ beam 个），
+  // 长句（35+ 码）可超过 llama 的 LLAMA_MAX_SEQ=256 → seq_cp 断言崩溃
+  // （2026-12-03 wiki 长句标定实锤）。这里按 **src 从新到旧** 保留，
+  // 超出预算的旧父路径把 parent_seq 置 -1（下次重放时从 prefix+tseq 重
+  // decode，正确但慢一点）；预算留 64 个给本键新分配的 seq。
+  void PruneSeqs(std::vector<std::vector<std::pair<int, CacheHyp>>> &out,
                  const std::vector<std::pair<std::string, CacheState>> &states) {
-    std::vector<char> used(max_seq, 0);
-    used[0] = 1;
-    for (auto &v : out)
-      for (auto &kv : v) {
-        int s = kv.second.parent_seq;
-        if (s > 0 && s < max_seq) used[s] = 1;
-      }
+    const size_t budget = (size_t)kMaxSeqs - 160;  // 留 160 给本键新分配
+    std::unordered_set<int> keep;
     // 状态缓存里的 KV 必须保活（下一键直接复用，不再 decode）
     for (auto &st : states) {
       int s = st.second.seq;
-      if (s > 0 && s < max_seq) used[s] = 1;
+      if (s > 0 && s < max_seq) keep.insert(s);
+    }
+    struct Ref {
+      int src;
+      int dst;
+      size_t idx;
+      int seq;
+    };
+    std::vector<Ref> refs;
+    for (size_t s = 0; s < out.size(); s++)
+      for (size_t i = 0; i < out[s].size(); i++) {
+        int q = out[s][i].second.parent_seq;
+        if (q > 0 && q < max_seq)
+          refs.push_back({(int)s, out[s][i].first, i, q});
+      }
+    std::sort(refs.begin(), refs.end(), [](const Ref &a, const Ref &b) {
+      if (a.src != b.src) return a.src > b.src;
+      return a.dst > b.dst;
+    });
+    for (const auto &r : refs) {
+      if (keep.count(r.seq)) continue;
+      if (keep.size() >= budget) {
+        out[(size_t)r.src][r.idx].second.parent_seq = -1;
+        continue;
+      }
+      keep.insert(r.seq);
     }
     for (int id = 1; id < max_seq; id++)
-      if (!used[id]) ReleaseSeq(id);
+      if (!keep.count(id)) ReleaseSeq(id);
   }
 
   bool EnsureCtx() {
@@ -377,8 +414,9 @@ bool Beam::Init(llama_model *model, const llama_vocab *vocab, int n_threads) {
     // 2026-12-03 标定（wiki176，空上文）：τ=0.8 → 覆盖 135、精度 98.52%
     // （现役前缀门 98.5% 口径）；τ=0.5 精度仅 95.71%。默认 0.8。
     const char *e = getenv("RIME_LLM_SENT_CONF_TAU");
-    double v = e && *e ? atof(e) : 0.8;
-    s.conf_tau = (float)(v > 0.0 && v <= 1.0 ? v : 0.8);
+    double v = e && *e ? atof(e) : 0.99;  // wiki176 模拟打字：τ=0.99 时
+    // 整句 81/82=98.78%、连续自信前缀 31/31=100%（见 memory §13）
+    s.conf_tau = (float)(v > 0.0 && v <= 1.0 ? v : 0.99);
     // 兼容旧名 RIME_LLM_SENT_CONF_DELTA：仍覆盖为 nats 边距（仅调试）
     const char *e2 = getenv("RIME_LLM_SENT_CONF_DELTA");
     if (e2 && *e2) {
@@ -681,10 +719,17 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
     if (append || shrink) {
       const int common = (int)(std::min)(code.size(), old.size());
       int back = 8;
-      for (int st = 0; st < common; st++)
+      // 2026-12-03：**0 起点的边不参与 back**——root 展开每键都用缓存的
+      // 前缀 logits 重做，追加字符后才完整的长词边会从 root 重新生成；
+      // 若算进 back，common−0 会把窗口吃满、退化为全量重算。
+      for (int st = 1; st < common; st++)
         for (const auto &e : edges[(size_t)st])
           if (e.end >= common && common - st > back) back = common - st;
-      if (back > 32) back = 32;   // 安全上限（极端长词退化为近冷算）
+      // 安全上限 10：seq 池硬上限 256（LLAMA_MAX_SEQ），窗口每位置最多
+      // cap 个 seq——窗口越大分配越多，长码会溢出（2026-12-03 断言）。
+      // 超出 10 的长 token 边改由「冻结区父路径 parent_seq=-1 重 decode」
+      // 兜底（PruneSeqs 预算同步收紧），质量不受影响、只是慢一点。
+      if (back > 10) back = 10;
       int ru = common - back;
       if (ru >= 1 && (int)cache.out.size() >= ru) {
         reuse_until = ru;
@@ -732,6 +777,11 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
   // 置信用：每个位置的活性前缀快照（text, 合并后 lm），剪枝后记录
   std::vector<std::vector<std::pair<std::string, double>>> pos_hyps(
       (size_t)n + 1);
+  // 增量：冻结区（< reuse_until）的位置快照复用上一轮（本键不再重算）。
+  if (reused && cache.pos_hyps.size() > (size_t)reuse_until) {
+    for (int i = 0; i < reuse_until; i++)
+      pos_hyps[(size_t)i] = cache.pos_hyps[(size_t)i];
+  }
   std::vector<std::pair<std::string, CacheState>> new_states;
   int dbg_rows = 0, dbg_hits = 0, dbg_miss = 0;
 
@@ -779,7 +829,8 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
             const char *e = getenv("RIME_LLM_BEAM_NOSTATE");
             return e && e[0] == '1';
           }();
-          auto it = no_state ? smap.end() : smap.find(state_key(dst, ch.text));
+          auto it = no_state ? smap.end()
+                             : smap.find(state_key(dst, ch.tseq));
           if (it != smap.end()) {
             h.state_seq = it->second->seq;
             h.state_logits = &it->second->logits;
@@ -862,14 +913,24 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
     // 同文本合并（logaddexp），保留 best_path_total 最高的路径做词边界
     std::unordered_map<std::string, int> merge;
     std::vector<Hyp> active;
+    // 每个合并文本的**全部入边路径**（2026-12-03）：缓存若只存胜出路径，
+    // 冻结区父位置的次优路径会在窗口推进后永久丢失，后续位置的合并质量
+    // 偏低（实测 zhonghuarenming 增量前缀 0.777 vs 冷算 0.815）。这里把
+    // 每条入边都记进 contrib，next_out 全量落缓存，重放时再做一次合并。
+    std::vector<std::vector<Hyp>> contrib;
     active.reserve(buckets[(size_t)pos].size());
+    contrib.reserve(buckets[(size_t)pos].size());
     for (auto &h : buckets[(size_t)pos]) {
       auto it = merge.find(h.text);
       if (it == merge.end()) {
         merge.emplace(h.text, (int)active.size());
+        contrib.emplace_back();
+        contrib.back().push_back(h);
         active.push_back(std::move(h));
       } else {
-        Hyp &ex = active[(size_t)it->second];
+        int idx = it->second;
+        contrib[(size_t)idx].push_back(h);
+        Hyp &ex = active[(size_t)idx];
         double a = ex.total(), b = h.total();
         double m = (std::max)(a, b);
         double merged = m + std::log(std::exp(a - m) + std::exp(b - m));
@@ -887,6 +948,26 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
           ex.state_logits = h.state_logits;
         }
         ex.lm = merged - ex.chan;
+      }
+    }
+    // 全量入边落缓存（见 contrib 注释）：重放时再合并，避免冻结区次优路径
+    // 丢失。顺序无关（记录发生在排序/剪枝之前）。
+    for (size_t i = 0; i < active.size(); i++) {
+      for (const auto &p : contrib[i]) {
+        if (p.src_pos < 0 || p.src_pos >= n) continue;
+        CacheHyp ch;
+        ch.text = p.text;
+        ch.tseq = p.tseq;
+        ch.pend = p.pend;
+        ch.pdelta = p.pdelta;
+        ch.parent_seq = p.parent_seq;
+        ch.pending = p.pending;
+        ch.ntok = p.ntok;
+        ch.lm = p.lm;
+        ch.chan = p.chan;
+        ch.best_path_total = p.best_path_total;
+        ch.src_pos = p.src_pos;
+        next_out[(size_t)p.src_pos].push_back({pos, std::move(ch)});
       }
     }
     std::sort(active.begin(), active.end(), [](const Hyp &a, const Hyp &b) {
@@ -922,24 +1003,6 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
       auto &snap = pos_hyps[(size_t)pos];
       snap.reserve(active.size());
       for (const auto &h : active) snap.push_back({h.text, h.lm});
-    }
-
-    for (auto &h : active) {
-      if (h.src_pos >= 0 && h.src_pos < n) {
-        CacheHyp ch;
-        ch.text = h.text;
-        ch.tseq = h.tseq;
-        ch.pend = h.pend;
-        ch.pdelta = h.pdelta;
-        ch.parent_seq = h.parent_seq;
-        ch.pending = h.pending;
-        ch.ntok = h.ntok;
-        ch.lm = h.lm;
-        ch.chan = h.chan;
-        ch.best_path_total = h.best_path_total;
-        ch.src_pos = h.src_pos;
-        next_out[(size_t)h.src_pos].push_back({pos, std::move(ch)});
-      }
     }
 
     const int m = (int)active.size();
@@ -1026,7 +1089,7 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
         CacheState st;
         st.seq = seq[(size_t)i];
         st.logits.assign(lg, lg + s.n_vocab);
-        new_states.push_back({state_key(pos, active[(size_t)i].text),
+        new_states.push_back({state_key(pos, active[(size_t)i].tseq),
                               std::move(st)});
       }
     }
@@ -1058,6 +1121,7 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
       int conf_steps = 0;   // 连续自信 token 数（仅日志）
       double p_full = 0.0;
       std::vector<double> pj;
+      std::vector<std::string> pj_text;
       if (s.conf_tau > 0.0f) {
         std::string pref;
         pj.reserve(top.tseq.size());
@@ -1075,6 +1139,19 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
             if (kv.first == pref) mass += w;
           }
           pj.push_back(tot > 0.0 ? mass / tot : 0.0);
+          pj_text.push_back(pref);
+        }
+        // τ 标定日志（RIME_LLM_BEAM_DBG=1）：逐 token 边界置信与文本。
+        {
+          std::string pd;
+          for (size_t j = 0; j < pj.size(); j++) {
+            char pb[64];
+            snprintf(pb, sizeof(pb), "%s%.4f:%s", j ? ";" : "", pj[j],
+                     pj_text[j].c_str());
+            pd += pb;
+          }
+          beam_log("beam: pj code='%s' n=%d pfull=%.4f pts=%s", code.c_str(), n,
+                   pj.empty() ? 0.0 : pj.back(), pd.c_str());
         }
         for (size_t j = 0; j < pj.size(); j++) {
           if (pj[j] >= s.conf_tau)
@@ -1112,11 +1189,18 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
       out->prefix.clear();
       out->prefix_end = 0;
       if (!out->full_confident) {
-        // 最长的自信**严格前缀**（p_j ≥ τ）；没有则第二句兜底
+        // 最长的自信**严格前缀**（p_j ≥ τ）；没有则第二句兜底。
+        // 2026-12-03 wiki176 模拟打字标定：必须**连续**自信（p_0..p_j 全部
+        // ≥ τ），遇到第一个不达标就停——旧写法取「最后一个 ≥ τ 的 j」，
+        // 早期边界不达标但后面某个边界碰巧 ≥ τ 时会给出长前缀，实测
+        // τ=0.8 前缀精度仅 ~78%（如「这种造福」vs 期望「这种造富」）。
+        // 连续口径 τ=0.95 在 wiki176 上精度 100%（见 memory §13）。
         int best = -1;
         if (s.conf_tau > 0.0f) {
-          for (size_t j = 0; j + 1 < pj.size(); j++)
-            if (pj[j] >= s.conf_tau) best = (int)j;
+          for (size_t j = 0; j + 1 < pj.size(); j++) {
+            if (pj[j] < s.conf_tau) break;
+            best = (int)j;
+          }
         } else {
           best = conf_steps > 0 ? conf_steps - 1 : -1;
           if (best >= (int)top.tseq.size() - 1) best = (int)top.tseq.size() - 2;
@@ -1139,6 +1223,7 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
       cache.beam = s.beam;
       cache.out = std::move(next_out);
       cache.states = std::move(new_states);
+      cache.pos_hyps = std::move(pos_hyps);
       s.PruneSeqs(cache.out, cache.states);
       char dbuf[96] = {0};
       {

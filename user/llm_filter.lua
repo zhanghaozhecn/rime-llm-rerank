@@ -860,11 +860,14 @@ local function init_config(env)
             _G.llm_simplified_scheme = false
         end
     end
-    _G.llm_ngram_group = cfg.ngram_group and cfg.sentence_mode
-                             and _G.llm_simplified_scheme
-    -- 前缀自动确认 = 组句 ∧ prefix_confirm（2026-11-30 恢复独立键；缺键 =
-    -- 跟随组句，旧方案行为不变）。四模式：组句开关仍须有万象资产。
-    _G.llm_prefix_confirm = _G.llm_ngram_group and cfg.prefix_confirm ~= false
+    -- 2026-12-03 用户定案：整句模式只保留 LLM beam 一种（ngram 两档退役）。
+    -- 旧方案残留的 ngram_group / prefix_confirm 键**读取端忽略**——否则
+    -- 12-01 时代写过 ngram_group: true 的机器会绕过 beam，而万象资产缺失
+    -- 时组句返回空 → 整键跳过 LLM、候选退回引擎原序（真机
+    -- `weishenru` 报障：为甚/韦神/委身…，LLM 句与 CE 都没跑）。
+    _G.llm_ngram_group = false
+    -- 前缀自动确认随 ngram 退役（恒 false）；保留变量供旧引用读取。
+    _G.llm_prefix_confirm = false
     -- 2026-12-01：动态前缀开关（方案键或环境变量强制）
     _G.llm_prefix_dyn = cfg.prefix_dyn == true
             or os.getenv("RIME_LLM_PREFIX_DYN") == "1"

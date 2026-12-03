@@ -35,7 +35,7 @@ local function simp_filters()
       return { get_string = function() return names[i] end }
     end }
 end
-local function mkenv(input, seg)
+local function mkenv(input, seg, stale_ngram)
   return {
     engine = {
       schema = { schema_id = "luna_pinyin_simp", config = {
@@ -43,7 +43,7 @@ local function mkenv(input, seg)
           if k == "llm_rerank/enabled" then return true end
           if k == "llm_rerank/debug_fusion" then return true end
           if k == "llm_rerank/sentence_mode" then return true end
-          if k == "llm_rerank/ngram_group" then return false end
+          if k == "llm_rerank/ngram_group" then return stale_ngram == true end
           return nil
         end,
         get_int = function(_, k)
@@ -95,10 +95,10 @@ local function find_text(t)
   return nil
 end
 
-local function run(cands, input, seg, ctx)
+local function run(cands, input, seg, ctx, stale_ngram)
   OUT = {}
   CTX = ctx or ""
-  filter(mktrans(cands), mkenv(input, seg))
+  filter(mktrans(cands), mkenv(input, seg, stale_ngram))
   return OUT
 end
 
@@ -163,6 +163,14 @@ check("E3 同文本满覆盖词不重复注入", ngrp == 0, "ngroup=" .. ngrp)
 -- D：码不可达（z 开头无音节）→ beam nil，不崩、按引擎序输出
 run({ mkc("在", 0, 1), mkc("贼", 0, 1) }, "zz", 2)
 check("D1 beam 失败不崩且输出非空", #OUT >= 1, #OUT)
+
+-- F：旧方案残留 ngram_group: true → 读取端忽略，整句仍走 beam
+-- （2026-12-03 真机 weishenru 报障根因：ngram 档 + 无万象资产 → 整键跳过 LLM）
+run({ mkc("今天", 0, 7), mkc("天气", 7, 13) }, "jintiantianqi", 13, "", true)
+check("F1 残留 ngram_group 被忽略，beam 仍出候选 1",
+      OUT[1] and OUT[1].text == "今天天气", OUT[1] and OUT[1].text)
+check("F2 _G.llm_ngram_group 恒 false", _G.llm_ngram_group == false,
+      tostring(_G.llm_ngram_group))
 
 print(string.format("PASS=%d FAIL=%d", OK, FAIL))
 if FAIL > 0 then error("smoke failed") end
