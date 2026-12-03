@@ -757,7 +757,12 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
             next_out[0].push_back(kv);
           continue;
         }
-        if (dst >= reuse_until && dst < reuse_common && dst <= n) {
+        // 只重放「父位置在冻结区」的转移（src < reuse_until）：这些父假设
+        // 本键不会再被展开，缺少它们会丢路径；src ≥ reuse_until 的转移会被
+        // 本键重新生成，若同时重放就会把同一质量算两遍（logaddexp 膨胀，
+        // 实测 shuiwudaochu 各句 +1~2 nats、首选翻转）。
+        if (src > 0 && src < reuse_until && dst >= reuse_until &&
+            dst < reuse_common && dst <= n) {
           Hyp h;
           h.text = ch.text;
           h.tseq = ch.tseq;
@@ -1142,12 +1147,20 @@ bool Beam::RunLocked(const std::string &code, const std::string &ctx,
           w += snprintf(dbuf + w, sizeof(dbuf) - (size_t)w, "%s%.2f",
                         j ? "," : "", top.pdelta[j]);
       }
+      char tbuf[160] = {0};
+      {
+        int w = 0;
+        for (size_t j = 0; j < top.tseq.size() && w < 150; j++)
+          w += snprintf(tbuf + w, sizeof(tbuf) - (size_t)w, "%s%u",
+                        j ? "," : "", top.tseq[j]);
+      }
       beam_log("beam: code='%s' n=%d used_ext=%d sents=%zu top='%s' conf=%d/%d "
-               "pfx='%s' pfull=%.3f rows=%d hits=%d miss=%d delta=[%s] %.1fms",
+               "pfx='%s' pfull=%.3f lm=%.4f chan=%.4f t=[%s] rows=%d hits=%d "
+               "miss=%d delta=[%s] %.1fms",
                code.c_str(), n, (int)used_external, out->sentences.size(),
                out->sentences.empty() ? "" : out->sentences[0].text.c_str(),
-               conf_steps, out->n_tokens, out->prefix.c_str(), p_full, dbg_rows,
-               dbg_hits, dbg_miss, dbuf, out->ms);
+               conf_steps, out->n_tokens, out->prefix.c_str(), p_full, top.lm,
+               top.chan, tbuf, dbg_rows, dbg_hits, dbg_miss, dbuf, out->ms);
       return true;
     }
 

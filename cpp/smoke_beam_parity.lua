@@ -17,6 +17,8 @@ assert(rl.is_ready(), "model not ready")
 local seqs = {
   "jintiantianqi", "zhonghuarenmingongheguo", "womenshixuesheng",
   "nihaoshiji", "women", "shuxue", "jttqzm", "bjdx",
+  -- 2026-12-03 真机报障回归：增量重放曾把同一质量算两遍（logaddexp 膨胀）
+  "shuiwudaochu",
 }
 for _, s in ipairs(seqs) do
   for i = 2, #s do

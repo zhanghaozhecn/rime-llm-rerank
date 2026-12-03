@@ -458,9 +458,11 @@ Route A 词级 SNLM beam：
   `zh/ch/sh`），整码存在全拼路径时只留全拼边（与源码版口径一致）；读音来自
   `cpp/llm_pinyin_table.h`（Chime 36,864 词级 piece，纯 ASCII）。
 - **增量**：与源码版同款「复用窗口 = common − back + 每位置 KV/logits 状态
-  缓存 + root 重做」；独立 beam context（4096 / 256 / kv_unified，仅模式 1
-  懒创建，模型卸载时释放）。beam 调用前先 `llm.async_cancel()` 取消上一键
-  遗留 CE，避免抢 CPU。
+  缓存 + root 重做」；**只重放父位置在冻结区（src < reuse_until）的转移**
+  （src ≥ reuse_until 的转移本键会重新生成，同时重放会把同一质量经
+  logaddexp 计两遍——2026-12-03 真机 `shuiwudaochu` 首选翻转的根因）。
+  独立 beam context（4096 / 256 / kv_unified，仅模式 1 懒创建，模型卸载时
+  释放）。beam 调用前先 `llm.async_cancel()` 取消上一键遗留 CE，避免抢 CPU。
 - beam 文本不进 CE 窗口/tail（与生成式组句 `genset` 同义），词频/词级归因
   照常登记 `_G.llm_gen_paths`。beam 不可用（模型未就绪/非 12L 词表/码不可达）
   → 回退既有原生句路径。
