@@ -2556,6 +2556,21 @@ return function(translation, env)
     local beam_cands = nil
     local beam_texts = nil
     local beam_mode = cfg.sentence_mode and not _G.llm_ngram_group
+    -- 2026-12-03 用户定案（短码）：存在**满覆盖词**（覆盖整个活动段、非引擎
+    -- 组句/联想）时，LLM 句只作为普通满覆盖候选与它们同台比较融合分，不置顶、
+    -- 不出自信前缀——短码本就是词级选择，CE/词频更有发言权。
+    local has_full_word = false
+    if beam_mode then
+        for _, c in ipairs(all) do
+            if not cand_is_sentence(c) and not cand_is_completion(c) then
+                local s, e2 = cand_span(c)
+                if s == seg_start and e2 == seg_end then
+                    has_full_word = true
+                    break
+                end
+            end
+        end
+    end
     if beam_mode and simp_on and pattern_ok and #code >= 2
             and code:match("^[a-z]+$") and llm and llm.beam_sentences then
         -- 先取消上一键遗留的 CE 任务，避免与 beam 抢 CPU（async 任务槽
@@ -2576,7 +2591,26 @@ return function(translation, env)
             end
             local b1 = mk(#code, top.text, top.words)
             local b2 = nil
-            if b1 then
+            if b1 and has_full_word then
+                -- 满覆盖词存在：不置顶、不出前缀。同文本（非 sentence）候选
+                -- 已在引擎列表 → 不重复注入；否则补一条，照常进准入/CE/融合/
+                -- 显示序（引擎 sentence 仍让位）。
+                local dup = false
+                for _, c in ipairs(all) do
+                    if not cand_is_sentence(c) and c.text == b1.text then
+                        dup = true
+                        break
+                    end
+                end
+                local merged = {}
+                for _, c in ipairs(all) do
+                    if not cand_is_sentence(c) then
+                        merged[#merged + 1] = c
+                    end
+                end
+                if not dup then merged[#merged + 1] = b1.cand end
+                all = merged
+            elseif b1 then
                 if not br.full_confident and type(br.prefix) == "string"
                         and br.prefix ~= "" and (br.prefix_end or 0) > 0
                         and br.prefix_end < #code then

@@ -103,9 +103,10 @@ local function run(cands, input, seg, ctx)
 end
 
 -- A：jintiantianqi 全自信 → 候选 1 = 今天天气；**只显示 1 条 beam 句**
--- （2026-12-03 用户定案：不再出第二句，避免两条满句撑宽候选框）
-run({ mkc("今天天气", 0, 13), mkc("今天天起", 0, 13),
-      mkc("今天", 0, 7), mkc("天气", 7, 13) }, "jintiantianqi", 13)
+-- （2026-12-03 用户定案：不再出第二句，避免两条满句撑宽候选框）。
+-- 引擎**没有**满覆盖词（只有子词）→ LLM 句保持置顶。
+run({ mkc("今天", 0, 7), mkc("天气", 7, 13), mkc("金田", 0, 7) },
+    "jintiantianqi", 13)
 check("A1 候选 1 = beam 首选句", OUT[1] and OUT[1].text == "今天天气",
       OUT[1] and OUT[1].text)
 check("A2 候选 1 满覆盖", OUT[1] and OUT[1].start == 0 and OUT[1]._end == 13)
@@ -130,11 +131,34 @@ check("B2 候选 2 = 自信前缀 今天天气@4",
       OUT[2] and OUT[2].text == "今天天气" and OUT[2]._end == 4,
       OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
 
--- C：有上文（非空 ctx）同链路
-run({ mkc("今天天气", 0, 13), mkc("今天天起", 0, 13) },
+-- C：有上文（非空 ctx）同链路；引擎仍无满覆盖词 → 保持置顶
+run({ mkc("今天", 0, 7), mkc("天气", 7, 13) },
     "jintiantianqi", 13, "我们上午讨论了会议安排")
 check("C1 有上文候选择 1 仍为 beam 句", OUT[1] and OUT[1].text == "今天天气",
       OUT[1] and OUT[1].text)
+
+-- E：短码存在满覆盖词（非引擎组句）→ LLM 句同台融合、不置顶、不出前缀。
+-- E1 引擎无同文本 → beam 句补进候选并进 CE 窗
+run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
+win = (_G.llm_last_window and _G.llm_last_window.window) or {}
+local taxwin, shortbeam = false, false
+for _, t in ipairs(win) do
+  if t == "税务" then taxwin = true end
+end
+for _, c in ipairs(OUT) do
+  if c.type == "ngram_group" and c._end < 6 then shortbeam = true end
+end
+check("E1 满覆盖词存在时 LLM 句进 CE 窗（同台融合）", taxwin,
+      table.concat(win, ","))
+check("E2 此时不出自信前缀", not shortbeam)
+
+-- E2 引擎已有同文本（税务）→ 不重复注入
+run({ mkc("税务", 0, 6), mkc("水务", 0, 6) }, "shuiwu", 6)
+local ngrp = 0
+for _, c in ipairs(OUT) do
+  if c.type == "ngram_group" then ngrp = ngrp + 1 end
+end
+check("E3 同文本满覆盖词不重复注入", ngrp == 0, "ngroup=" .. ngrp)
 
 -- D：码不可达（z 开头无音节）→ beam nil，不崩、按引擎序输出
 run({ mkc("在", 0, 1), mkc("贼", 0, 1) }, "zz", 2)
