@@ -49,6 +49,10 @@ extern "C" {
 // 同构；插件版无 RimeLattice，自建全拼 + 简拼音节格）
 #include "llm_beam.h"
 
+// 方案词典自动读音推导（2026-12-04 同步，与源码版同文件；推导入口由
+// lua 传路径——插件 DLL 不链接 rime api）
+#include "llm_dict_lex.h"
+
 // ============================================================
 // 配置默认值
 // ============================================================
@@ -77,17 +81,14 @@ static std::vector<llama_token> tokenize(const char * text);  // fwd（warmup �
 static int          g_min_tokens      = 1;
 static int          g_max_ctx_tokens  = 10; // tok=10 准确率 93.4%，10→17 收益仅 +1.1pp 但延迟翻倍
 static int          g_n_threads       = 4;  // 默认=GGML 默认; 可用 bench_threads 实测后配置
-static int          g_n_ctx           = 2048; // 2026-12-03：CE1-4 前缀树 ≤ 3×候选行，
-                                              //   与源码版同值（历史 512）：
-                                              //   短路径 11 seq × (ctx10+cand2) = 132；
-                                              //   整句 1 ctx + 5 × (ctx10+cand48) ≈ 300
-                                              //   512 两者都够，且整句可直接复用 seq0 的 prep
-                                              // 历史：128 为 3-token 单独口径（64 时 S2 恒 ~100ms
-                                              //   vs 128 的 ~40ms，真机日志实证）
-static int          g_n_seq_max       = 64;  // 2026-12-03：CE1-4 前缀树 ≤ 3×16 行 + seq0
-                                             //   （历史 20：3-token 口径）
-                                             //   CE 预算 12 时不同首 token 行 ≤12，
-                                             //   改 20 留余量；KV cell 与 seq 数无关）
+static int          g_n_ctx           = 2048; // CE 分区行为参数（2026-12-04 单
+                                              //   context 后不再是 context 参数，
+                                              //   context 恒 4096/256，见 load）：
+                                              //   2026-12-03：CE1-4 前缀树 ≤ 3×候选行，
+                                              //   与源码版同值（历史 512）
+static int          g_n_seq_max       = 64;  // CE 分区 seq 用量上限（单 context 后
+                                             //   CE 分区 = [0..63]，beam 分区
+                                             //   [64..255]；CE 侧行数预算不变）
 
 // CE 位置权重（2026-09-16 采纳，首项归一规范形；与 (1.15,1.30,0.70) 排序等价、
 // ce2 判别力最强（同时携带上下文契合 + 词内连贯），ce3 已深入词内部、上下文
@@ -1062,10 +1063,15 @@ static void load_model_async() {
         int n_thr = g_n_threads;
 
         llama_context_params cparams = llama_context_default_params();
-        cparams.n_ctx           = g_n_ctx;
+        // 单 context（2026-12-04 Step A，与源码版同构）：CE 与 beam 共用此池
+        // ——n_ctx 4096 / n_seq_max 256 取 beam 原参数。CE 的 seq 全在
+        // [0..63] 分区（ctx seq 0 / worker 1..62 / 整句基座 63），beam 分区
+        // [64..255]；两池合一省 ~98MB KV。g_n_ctx/g_n_seq_max 保留为 CE
+        // 分区内的行为参数，不再是 context 参数。
+        cparams.n_ctx           = 4096;
         cparams.n_threads       = n_thr;
         cparams.n_threads_batch = n_thr;
-        cparams.n_seq_max       = g_n_seq_max;
+        cparams.n_seq_max       = 256;
         // KV 统一池（2026-11-28）：llama 默认 kv_unified=false 把多 seq 批
         // 逐序列拆成独立 ubatch，每行独立付一遍全部权重（实测 marginal
         // 9.1ms/行）；unified 后 6.2ms/行（5 线程）、4.5ms/行（8 线程），
@@ -1115,10 +1121,13 @@ static void load_model_async() {
             }
         }
 
-        // 统一整句 beam：只预建词表/读音 trie（不建 context，整句模式首次
-        // 调用时懒创建）；词表不符（非 36,864）自动停用。放在 g_loaded 之前
-        // ——否则 Lua 侧 is_ready 已为真而 beam 尚未就绪，首键回退原生句。
-        rime_llm_beam::Beam::Instance().Init(g_model, g_vocab, n_thr);
+        // 统一整句 beam：接收共享 context 与全局锁（2026-12-04 单 context
+        // 合并，beam 分区 seq [64..255]），并预建词表/读音 trie；词表不符
+        // （非 12L）自动停用。放在 g_loaded 之前——否则 Lua 侧 is_ready 已
+        // 为真而 beam 尚未就绪，首键回退原生句。Init 内部自取 g_mutex
+        //（此处不得持有）。
+        rime_llm_beam::Beam::Instance().Init(g_model, g_vocab, n_thr,
+                                             g_ctx, &g_mutex);
         g_loaded.store(true);
         g_loading.store(false);
         reset_prefix_state();
@@ -1126,6 +1135,11 @@ static void load_model_async() {
         log_msg("model ready (n_ctx=%d threads=%d)", g_n_ctx, n_thr);
     }).detach();
 }
+
+// 词典读音推导换表状态（定义随 lua_dict_lex；unload 先用）：
+// 已换表来源 dict_path（空 = 编译期基准表）
+static std::mutex g_lex_mu;
+static std::string g_lex_applied;
 
 // 卸载模型（model_path 变更时由 lua_newindex 调用，2026-09-01）：旧模型
 // 驻留内存会让新路径被无视——卸载后下一次 prepare/score 懒加载新路径。
@@ -1144,6 +1158,8 @@ static void unload_model() {
         if (g_model) { llama_model_free(g_model); g_model = nullptr; }
         g_vocab = nullptr;
         g_tok_greedy = false;
+        // 换表状态随 Beam 一起失效（新 Beam = 编译期基准表）
+        { std::lock_guard<std::mutex> lk(g_lex_mu); g_lex_applied.clear(); }
         g_pieces.clear();
         g_loaded.store(false);
         g_prep_ready = false;
@@ -1454,20 +1470,40 @@ static double ce_target(const float * logits, int target_id, float m, double lse
 
 // 上文 + 组合区已确认前缀（2026-11-23 / 2026-12-02 增量）：应用上文经
 // win_ids_for 维护（锚+追加，cap=32），组合区已确认前缀完整追加（确定 token，
-// 不参与上文容量策略）；「。」锚只对最终恰好 1 token 的上文生效（与源码版
-// 同构）。token 数不足 min_tokens 且无前缀 → 返回空（空 ctx 无推理，配置语义）。
+// 不参与上文容量策略）。
+// 统一上文规则（2026-12-04 用户定案，与源码版 ctx_ids_with_conf 同构）：
+// 上文字符 ≤1（含空）→ 垫「。」（句首先验）；≥1 token 裸用（不再 n==1 锚
+// ——1000 句万象同源实验：锚定 CE 对不开 CE 净 +19（修21:坏2））。beam 与
+// 词 CE 同走此入口（Step B 前缀交接用同一序列）。A/B：RIME_LLM_CTX_UNIFIED=0
+// 回旧口径（n==1 锚、n0 不算 CE）。
+static bool g_ctx_unified = []() {
+    const char *e = getenv("RIME_LLM_CTX_UNIFIED");
+    return !(e && e[0] == '0');
+}();
+
 static std::vector<llama_token> ctx_ids_with_prefix(const char * context,
                                                     const char * prefix,
                                                     bool *anchored = nullptr) {
     auto ids = win_ids_for(context ? context : "");
+    if (prefix && *prefix) {
+        auto pids = tokenize(prefix);
+        if (!pids.empty()) ids.insert(ids.end(), pids.begin(), pids.end());
+    }
+    if (g_ctx_unified) {
+        if (utf8_chars(tokens_piece(ids).c_str()).size() <= 1) {
+            // n0 / 1 字 → 「。」（句首先验；beam 侧统一规则同一条）
+            g_last_ctx_used.clear();
+            if (anchored) *anchored = false;
+            return tokenize("。");
+        }
+        g_last_ctx_used = tokens_piece(ids);
+        if (anchored) *anchored = false;
+        return ids;
+    }
     if ((int)ids.size() < g_min_tokens && (!prefix || !*prefix)) {
         g_last_ctx_used.clear();
         if (anchored) *anchored = false;
         return {};
-    }
-    if (prefix && *prefix) {
-        auto pids = tokenize(prefix);
-        if (!pids.empty()) ids.insert(ids.end(), pids.begin(), pids.end());
     }
     g_last_ctx_used = tokens_piece(ids);   // 调试口径 = 实际参与推理的 token
     return ctx_ids_for_ce(std::move(ids), anchored);  // n=1 垫「。」锚
@@ -1485,6 +1521,10 @@ static std::vector<llama_token> ctx_ids_with_prefix(const char * context,
 //   ④ 收缩/尾部替换（退格、改词）：保留共同 token 前缀的 KV，只 decode 尾部
 //      ——因果模型每个 token 的 K/V 只依赖它之前的 token，截尾精确可复用
 //（③ 只在新 ctx 与旧 KV 没有任何共同前缀时发生）
+// 整句基座分区安全失效（2026-12-04 Step A，定义在 ensure_sent_base 静态块
+// 之后）：只复位就绪旗标，KV 由调用方的 seq_rm 清除、按需自重建。
+static void invalidate_sent_base();
+
 static const float * ensure_ctx_kv(const std::vector<llama_token> & ctx_ids,
                                    int vs, float & m, double & lse) {
     if (g_prep_ready && ctx_ids == g_prep_ctx && g_seq0_gen == g_prep_gen) {
@@ -1512,8 +1552,20 @@ static const float * ensure_ctx_kv(const std::vector<llama_token> & ctx_ids,
         }
     }
     auto * mem = llama_get_memory(g_ctx);
-    if (mode == 0) llama_memory_clear(mem, false);
-    else if (mode == 2) llama_memory_seq_rm(mem, 0, (llama_pos)from, -1);
+    if (mode == 0) {
+        // 单 context 分区安全（2026-12-04 Step A，与源码版同构）：绝不清
+        // 整池——beam 分区 [64..255] 的 KV 必须存活（beam 增量状态缓存按
+        // KV 有效假设复用，整池 clear 会静默产出垃圾）。只清 CE 分区
+        // [0..63]：seq 0 由下方全量重 decode；worker 残留防御性清除；整句
+        // 基座（seq 63）标记失效、ensure_sent_base 按需自重建。旧整池
+        // clear 还会静默抹掉基座而不复位 ready 旗标（既有隐患），一并修。
+        llama_memory_seq_rm(mem, 0, -1, -1);
+        for (int sid = 1; sid < 64; sid++)
+            llama_memory_seq_rm(mem, (llama_seq_id)sid, -1, -1);
+        invalidate_sent_base();
+    } else if (mode == 2) {
+        llama_memory_seq_rm(mem, 0, (llama_pos)from, -1);
+    }
     // 增量/收缩是主路径（提交/退格），只在这里留痕（全量不打，免日志膨胀）
     if (mode != 0)
         log_msg("ctx_kv: %s from=%d ctx=%d prep=%d gen=%ld",
@@ -1969,6 +2021,13 @@ static std::vector<llama_token> g_sent_base_ctx;
 static std::vector<float> g_sent_base_logits;
 static float g_sent_base_m = 0;
 static double g_sent_base_lse = 0;
+
+// 分区安全清（2026-12-04 Step A，定义见调用点 ensure_ctx_kv mode 0）：
+// 只复位整句基座的就绪旗标，KV 由调用方的 seq_rm 清除、按需自重建。
+static void invalidate_sent_base() {
+    g_sent_base_ready = false;
+    g_sent_base_ctx.clear();
+}
 
 // 整句 ctx（常数前缀）KV + logits 就绪（调用方持 g_mutex）。绝不 memory_clear。
 static const float * ensure_sent_base(const std::vector<llama_token> & ctx_ids,
@@ -3416,11 +3475,17 @@ int lua_ngram_sentences_cached(lua_State *L) {
   return ngram_push_sentences(L, out);
 }
 
-// llm.beam_sentences(code, ctx) → 表 或 nil（2026-12-03 统一整句模式）
+// llm.beam_sentences(code, ctx) → 表 或 nil（2026-12-03 统一整句模式；
+// 2026-12-04 Step B 前缀交接 + OOV 词边界候选）
 //   候选 1 = beam 首选满句；候选 2 由 Lua 侧决定（全自信时第二句 / 不全
 //   自信时最长自信前缀）。字段：
-//     { ok, full_confident, prefix, prefix_end, n_tokens, ms,
-//       sentences = { { text, score, words = { { w = 词, e = 码偏移 } } } } }
+//     { ok, full_confident, prefix, prefix_end, n_tokens, ms, pfull,
+//       sentences = { { text, score, words = { { w = 词, e = 码偏移 } } } },
+//       words = { { text, start, end, share, pieces } }   -- OOV 注入原料
+//     }
+//   前缀交接（2026-12-04 Step B，统一上文规则）：与词 CE 共用 ctx_ids_with_prefix
+//   推进 g_win 前缀状态 + ensure_ctx_kv 落 KV（共享池 seq 0），beam 根假设
+//   seq_cp 自 seq 0——beam 不再自行 prefill 上文。
 //   模型未就绪 / 非 12L 词表 / 码不可达 → nil（Lua 回退原生句）。
 int lua_beam_sentences(lua_State *L) {
   const char *code = luaL_checkstring(L, 1);
@@ -3429,8 +3494,30 @@ int lua_beam_sentences(lua_State *L) {
     lua_pushnil(L);
     return 1;
   }
+  // Step B：ensure_ctx_kv 需持 g_mutex，beam Run 内部自行加锁——两段顺序
+  // 获取，不嵌套（与源码版 filter sentence-mode 路径同构）。
+  std::vector<uint32_t> beam_ids;
+  std::vector<float> beam_root;
+  if (g_ctx_unified) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto ids = ctx_ids_with_prefix(ctx, "", nullptr);
+    if (!ids.empty() && g_vocab) {
+      int vs = llama_vocab_n_tokens(g_vocab);
+      float m = 0;
+      double lse = 0;
+      const float *cl = ensure_ctx_kv(ids, vs, m, lse);
+      if (cl) {
+        beam_root.assign(cl, cl + vs);
+        beam_ids.assign(ids.begin(), ids.end());
+      }
+    }
+  }
   rime_llm_beam::Result r;
-  if (!rime_llm_beam::Beam::Instance().Run(code, ctx, nullptr, &r) || !r.ok) {
+  bool ok = (!beam_ids.empty())
+      ? rime_llm_beam::Beam::Instance().Run(code, beam_ids, beam_root,
+                                            nullptr, &r)
+      : rime_llm_beam::Beam::Instance().Run(code, ctx, nullptr, &r);
+  if (!ok || !r.ok) {
     lua_pushnil(L);
     return 1;
   }
@@ -3447,6 +3534,8 @@ int lua_beam_sentences(lua_State *L) {
   lua_setfield(L, -2, "n_tokens");
   lua_pushnumber(L, (lua_Number)r.ms);
   lua_setfield(L, -2, "ms");
+  lua_pushnumber(L, (lua_Number)r.pfull);
+  lua_setfield(L, -2, "pfull");
   lua_newtable(L);
   for (size_t i = 0; i < r.sentences.size(); i++) {
     const rime_llm_beam::Sentence &s = r.sentences[i];
@@ -3468,6 +3557,133 @@ int lua_beam_sentences(lua_State *L) {
     lua_rawseti(L, -2, (lua_Integer)i + 1);
   }
   lua_setfield(L, -2, "sentences");
+  // OOV 注入原料（2026-12-04，仅整句模式）：beam 词边界候选（单/多 piece，
+  // share 降序、每 span ≤4、cap 16——排序与裁剪在 beam 侧已做，Lua 只做
+  // 终审仲裁）。
+  lua_newtable(L);
+  for (size_t i = 0; i < r.words.size(); i++) {
+    const rime_llm_beam::WordCand &w = r.words[i];
+    lua_newtable(L);
+    lua_pushstring(L, w.text.c_str());
+    lua_setfield(L, -2, "text");
+    lua_pushinteger(L, (lua_Integer)w.start);
+    lua_setfield(L, -2, "start");
+    lua_pushinteger(L, (lua_Integer)w.end);
+    lua_setfield(L, -2, "end");
+    lua_pushnumber(L, (lua_Number)w.share);
+    lua_setfield(L, -2, "share");
+    lua_pushnumber(L, (lua_Number)w.alpha);
+    lua_setfield(L, -2, "alpha");
+    lua_pushinteger(L, (lua_Integer)w.pieces);
+    lua_setfield(L, -2, "pieces");
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_setfield(L, -2, "words");
+  return 1;
+}
+
+// llm.dict_lex(dict_path, cache_path) → 统计字符串 或 nil（2026-12-04
+// 方案词典自动读音推导；与源码版 apply_dict_lex 同构，词典/缓存路径解析
+// 在 Lua 侧——插件 DLL 不链接 rime api）。
+// 推导（首键一次性，LoadCache 命中免推导）→ 自动换表判据（非字母码 ∨
+// toned_frac≥0.01 ∨ unknown_syls_frac≥0.1）→ Beam::ApplyLex 换表。
+// 切方案还原：同一进程 F4 切方案共享一个 Beam 单例——wugniu/terra 换表后
+// 切回无调方案（判据不过 = kept），自动还原编译期表（g_lex_applied 记
+// 换表来源；每次切模型卸载后清零）。
+// env RIME_LLM_DICT_LEX=0 关 / =1 强制（含无调词典）。
+// 由 SnapshotForLex 的基准读音构造还原条目（Init 建表即每读音一条 trie
+// 路径，还原逐条重建）。
+static bool restore_builtin_lex() {
+  std::vector<std::string> texts;
+  std::vector<std::vector<std::vector<std::string>>> base;
+  rime_llm_beam::Beam::Instance().SnapshotForLex(&texts, &base);
+  std::vector<rime_llm_beam::LexEntry> entries;
+  for (size_t tid = 0; tid < base.size(); tid++) {
+    for (const auto &syls : base[tid]) {
+      rime_llm_beam::LexEntry e;
+      e.tid = (int)tid;
+      e.syls = syls;
+      entries.push_back(std::move(e));
+    }
+  }
+  return rime_llm_beam::Beam::Instance().ApplyLex(entries);
+}
+
+int lua_dict_lex(lua_State *L) {
+  static const int k_mode = []() {
+    const char *e = getenv("RIME_LLM_DICT_LEX");
+    if (!e || !*e) return -1;  // -1 = 自动
+    return e[0] == '0' ? 0 : (e[0] == '1' ? 1 : -1);
+  }();
+  if (k_mode == 0) { lua_pushnil(L); return 1; }
+  const char *dict_path = luaL_checkstring(L, 1);
+  const char *cache_path = luaL_optstring(L, 2, "");
+  if (!g_loaded.load() || !dict_path || !dict_path[0]) {
+    lua_pushnil(L);
+    return 1;
+  }
+  unsigned nv_expect = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    nv_expect = g_vocab ? (unsigned)llama_vocab_n_tokens(g_vocab) : 0;
+  }
+  rime_llm_dict_lex::LexResult res;
+  bool ok = nv_expect && cache_path[0] &&
+            rime_llm_dict_lex::LoadCache(cache_path, dict_path, nv_expect,
+                                         &res);
+  if (!ok) {
+    // 推导源快照（短持锁拷贝）；推导与建 trie 都在推理锁外。
+    std::vector<std::string> texts;
+    std::vector<std::vector<std::vector<std::string>>> base;
+    rime_llm_beam::Beam::Instance().SnapshotForLex(&texts, &base);
+    ok = rime_llm_dict_lex::Derive(dict_path, texts, base, &res);
+    if (ok && cache_path[0])
+      rime_llm_dict_lex::SaveCache(cache_path, res);
+  }
+  if (!ok) {
+    lua_pushstring(L, "derive failed");
+    return 1;
+  }
+  // 自动换表判据（2026-12-04）：非字母码（异形码）∨ 显著带调（terra 类）
+  // ∨ 推导音节大量逸出编译期音节集（形码/方言异体系）→ 换表；否则（luna
+  // 类无调全拼）保持编译期表——若此前换过别方案词典（F4 切回），还原。
+  const bool need = !res.alpha_codes || res.toned_frac >= 0.01 ||
+                    res.unknown_syls_frac >= 0.1;
+  char buf[512];
+  if (k_mode < 0 && !need) {
+    bool was_applied = false;
+    {
+      std::lock_guard<std::mutex> lk(g_lex_mu);
+      was_applied = !g_lex_applied.empty();
+    }
+    if (was_applied && restore_builtin_lex()) {
+      std::lock_guard<std::mutex> lk(g_lex_mu);
+      g_lex_applied.clear();
+      lua_pushstring(L, "builtin restored");
+    } else {
+      snprintf(buf, sizeof(buf),
+               "kept covered=%d/%d toned=%.2f unknown_syls=%.2f %.0fms",
+               res.covered, res.cjk_tokens, res.toned_frac,
+               res.unknown_syls_frac, res.seconds * 1000.0);
+      lua_pushstring(L, buf);
+    }
+    return 1;
+  }
+  if (rime_llm_beam::Beam::Instance().ApplyLex(res.entries)) {
+    {
+      std::lock_guard<std::mutex> lk(g_lex_mu);
+      g_lex_applied = dict_path;
+    }
+    snprintf(buf, sizeof(buf),
+             "applied covered=%d/%d word=%d entries=%zu alpha=%d "
+             "toned=%.2f unknown_syls=%.2f %.0fms",
+             res.covered, res.cjk_tokens, res.word_hits, res.entries.size(),
+             (int)res.alpha_codes, res.toned_frac, res.unknown_syls_frac,
+             res.seconds * 1000.0);
+    lua_pushstring(L, buf);
+  } else {
+    lua_pushstring(L, "apply rejected");
+  }
   return 1;
 }
 }  // namespace
@@ -3546,6 +3762,10 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     // 统一整句 LLM beam（2026-12-03）：候选 1/2 直接出句
     lua_pushcfunction(L, lua_beam_sentences);
     lua_setfield(L, -2, "beam_sentences");
+
+    // 方案词典自动读音推导（2026-12-04）：带调/方言/形码首键自动换表
+    lua_pushcfunction(L, lua_dict_lex);
+    lua_setfield(L, -2, "dict_lex");
 
     // 目录确保（2026-11-21）：llm_rerank 子目录收纳记录文件，lua 侧
     // 迁移/首写前调用（rime-lua 无 mkdir）

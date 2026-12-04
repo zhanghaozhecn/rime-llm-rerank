@@ -711,6 +711,49 @@ function _G.llm_async_cancel()
     end
 end
 
+-- ── 方案词典自动读音推导（2026-12-04，与源码版 apply_dict_lex 同构）──
+-- 带调拼音 / 方言拼音 / 固定码形码方案：整句模式首键从方案 script_translator
+-- 词典（<dict>.dict.yaml）自动推导 beam 读音表换上，方案使用者零配置；
+-- 无调拼音词典（luna 类）判据不过 → 保持编译期表（零扰动）。推导与缓存
+-- 读写都在 C++（llm.dict_lex），Lua 只做词典/缓存路径定位与一次性门。
+-- 换表状态（已换到某方案词典）记在 C++ 侧：切回无调方案时自动还原编译期表。
+local function dict_lex_file(dict_name)
+    if type(dict_name) ~= "string" or dict_name == "" then return nil end
+    local ud = llm_user_dir()
+    if ud and ud ~= "" then
+        local f = io.open(ud .. "\\" .. dict_name .. ".dict.yaml", "rb")
+        if f then f:close() return ud .. "\\" .. dict_name .. ".dict.yaml" end
+    end
+    -- 部署词典常驻共享目录（user → shared 兜底）
+    local ok, sd = pcall(function() return rime_api.get_shared_data_dir() end)
+    if ok and type(sd) == "string" and sd ~= "" then
+        local f = io.open(sd .. "\\" .. dict_name .. ".dict.yaml", "rb")
+        if f then f:close() return sd .. "\\" .. dict_name .. ".dict.yaml" end
+    end
+    return nil
+end
+
+-- 返回 true = 已处理过（成功或明确跳过）；false = 本键跳过（路径不可得）
+local function dict_lex_apply(cfg)
+    if not (llm and llm.dict_lex) then return true end
+    local sig = schema_safe(_G.llm_schema_id) .. "\x1f" ..
+                tostring(cfg.dict_name or "")
+    if _G.llm_dict_lex_done == sig then return true end
+    _G.llm_dict_lex_done = sig  -- 占位（成败都不重试，防每键风暴）
+    local dict_path = dict_lex_file(cfg.dict_name)
+    if not dict_path then return true end
+    local dir = rerank_dir()
+    if dir then dir_ensure2(dir) end
+    local cache_path = (dir or rerank_root() or llm_user_dir()) ..
+                       "\\beam_lex.bin"
+    local ok, stat = pcall(llm.dict_lex, dict_path, cache_path)
+    local msg = ok and tostring(stat) or "dict_lex error: " .. tostring(stat)
+    if cfg.debug_fusion then
+        live("X|scope=dict_lex|msg=" .. live_esc(msg:sub(1, 200)))
+    end
+    return true
+end
+
 -- 编码模式匹配（2026-09-30）：全串匹配，语义同 Rime speller/auto_select_pattern。
 -- 优先 DLL 的 std::regex（ECMAScript，与源码版 boost::regex 同套语法）；
 -- 老版本 DLL 无 match_code 时回退 Lua 模式（用 find 的全串匹配 + 首尾锚定）。
@@ -840,6 +883,9 @@ local function init_config(env)
     -- 2026-12-01：候选侧动态前缀（默认关；开 = 取代旧 lead 门）
     local pdy = sc:get_bool("llm_rerank/prefix_dyn")
     if pdy ~= nil then cfg.prefix_dyn = pdy end
+    -- 方案词典名（2026-12-04 词典读音推导）：script_translator 的词典源，
+    -- 缺（table_translator 形码方案无该键）→ dict-lex 自动跳过
+    cfg.dict_name = sc:get_string("translator/dictionary") or ""
     _G.llm_simplifier_option = sc:get_string("simplifier/option_name") or ""
     _G.llm_simplified_scheme = false
     local flist = sc:get_list("engine/filters")
@@ -922,6 +968,107 @@ local function cand_span(c)
     if not ok2 or type(e) ~= "number" then return nil end
     return s, e
 end
+-- OOV 注入（2026-12-04，仅整句模式）：beam 词边界候选（Chime 词级 piece，
+-- 单 piece = 1 token）中挑引擎没有的 (text,span) 注入候选列表——词典缺词
+-- 的低频词也能上候选。守卫 = beam 侧 share（路径质量占比）+ 文本健康 +
+-- (text,span)/文本去重；宁缺毋滥，注入 ≤ RIME_LLM_OOV_MAX。A/B：
+-- RIME_LLM_OOV=0 关；RIME_LLM_OOV_MAX / _MIN_SHARE / _MAX_COV 同源码版。
+local OOV = {
+    on        = not (os.getenv("RIME_LLM_OOV") == "0"),
+    max       = tonumber(os.getenv("RIME_LLM_OOV_MAX") or "") or 3,
+    min_share = tonumber(os.getenv("RIME_LLM_OOV_MIN_SHARE") or "") or 0.02,
+    max_cov   = tonumber(os.getenv("RIME_LLM_OOV_MAX_COV") or "") or 12,
+}
+if OOV.max < 0 then OOV.max = 3 elseif OOV.max > 8 then OOV.max = 8 end
+if OOV.min_share <= 0.0 or OOV.min_share >= 1.0 then OOV.min_share = 0.02 end
+if OOV.max_cov < 0 then OOV.max_cov = 12 end
+
+-- 统一上文规则门（2026-12-04，与 C++ g_ctx_unified 同一 env）：≤1 字垫
+-- 「。」、≥1 token 裸用——空上文不再 ctx_empty/freq_only（见 filter 主体）
+local CTX_UNIFIED = os.getenv("RIME_LLM_CTX_UNIFIED") ~= "0"
+
+-- 纯 3 字节 UTF-8（BMP CJK/全角）：拒 ASCII 混入与奇异 piece
+local function oov_text_ok(t)
+    if type(t) ~= "string" or t == "" or #t % 3 ~= 0 then return false end
+    for i = 1, #t do
+        if t:byte(i) < 0x80 then return false end
+    end
+    return true
+end
+
+-- 仲裁 + 注入（在 beam 块之后调用；all = 引擎候选数组，追加注入词）。
+-- 与源码版 llm_filter.cc 注入块同构：覆盖长度降序 → share 降序 → alpha 降序；
+-- 只注 start==0 ∧ cov∈[4,max_cov] ∧ share≥门 ∧ 文本健康；多 piece 词是
+-- top1 句文本前缀 → 拒注（主导句片段截断器）；同文本只注最强档、
+-- 同 span ≤2、全局 ≤max。
+local function oov_inject(br, all, seg_start, seg_end, ctor)
+    if not (OOV.on and OOV.max > 0 and br and type(br.words) == "table"
+            and #br.words > 0 and ctor) then return 0 end
+    local pool = {}
+    for _, w in ipairs(br.words) do pool[#pool + 1] = w end
+    table.sort(pool, function(a, b)
+        local ca = (a["end"] or 0) - (a.start or 0)
+        local cb = (b["end"] or 0) - (b.start or 0)
+        if ca ~= cb then return ca > cb end
+        if (a.share or 0) ~= (b.share or 0) then
+            return (a.share or 0) > (b.share or 0)
+        end
+        return (a.alpha or 0) > (b.alpha or 0)
+    end)
+    local have = {}
+    for _, c in ipairs(all) do
+        local s, e2 = cand_span(c)
+        if s and e2 then
+            have[c.text .. "\x1f" .. s .. "\x1f" .. e2] = true
+        end
+    end
+    local top1 = (br.sentences and br.sentences[1] and
+                  br.sentences[1].text) or ""
+    local injected = 0
+    local seen_text, span_inj = {}, {}
+    for _, w in ipairs(pool) do
+        if injected >= OOV.max then break end
+        local st, en = w.start or -1, w["end"] or -1
+        local cov = en - st
+        if st ~= 0 or cov < 4 then
+            -- 只注从段首出发的词：引擎候选恒为 [0,k) 前缀 span，中段 span
+            -- 引擎没有候选、真实 UX 也不可选——放过只会注入单字噪声
+        elseif OOV.max_cov > 0 and cov > OOV.max_cov then
+            -- 真词极少超 4 音节；更长多 piece concat = 主导句短语片段
+        elseif (w.share or 0) < OOV.min_share then
+            -- share 门（beam 路径质量占比）
+        elseif not oov_text_ok(w.text) then
+            -- 文本健康门
+        elseif (w.pieces or 1) >= 2 and #top1 >= #w.text
+                and top1:sub(1, #w.text) == w.text then
+            -- 多 piece 拒注门：主导句路径的短语前缀 concat（进行各种 ⊂
+            -- 进行各种操作）非词；真 OOV 词与 top 句不同构，不受影响
+        elseif seen_text[w.text] then
+            -- 同文本只注最强档
+        else
+            local abs_s = seg_start + st
+            local abs_e = seg_start + en
+            local key = w.text .. "\x1f" .. abs_s .. "\x1f" .. abs_e
+            local skey = st .. "\x1f" .. en
+            if abs_e > seg_end or abs_e <= abs_s or have[key]
+                    or (span_inj[skey] or 0) >= 2 then
+                -- 越界 / 引擎已有同 (text,span) / 同 span 注入 ≤2
+                --（LM 对同音词排不出真词，靠数量进菜单由用户选）
+            else
+                have[key] = true
+                span_inj[skey] = (span_inj[skey] or 0) + 1
+                seen_text[w.text] = true
+                local c = ctor("llm_oov", abs_s, abs_e, w.text, "")
+                if c then
+                    all[#all + 1] = c
+                    injected = injected + 1
+                end
+            end
+        end
+    end
+    return injected
+end
+
 
 -- [span 切片查询码]（2026-11-27）: 词频键从整段码改为**候选自身覆盖段**
 -- ——与账本存储键 (词, 词段码) 同构（commit 归因按词切片入账 :473-481）。
@@ -2574,15 +2721,26 @@ return function(translation, env)
             end
         end
     end
+    local beam_ok = false  -- 本键 beam 出了句（含不置顶的短码满覆盖词台）
     if beam_mode and simp_on and pattern_ok and #code >= 2
-            and code:match("^[a-z]+$") and llm and llm.beam_sentences then
+            -- 2026-12-04 词典读音推导：门放宽到字母 + 声调数字（1-5）+
+            -- 调键别名（- / < \ ; , >）——带调方案（terra 类）的原始码含
+            -- 非字母字符，旧 ^[a-z]+$ 把整方案挡在 beam 外（源码版无此门，
+            -- 靠 RimeLattice 兜底；插件版自建格逐音节串匹配，调键「- / < \」
+            -- 打法需 speller 改数字调才可达——已知边界，非本轮范围）。
+            and code:match("^[a-z0-9;/,<>\\%-]+$")
+            and llm and llm.beam_sentences then
         -- 先取消上一键遗留的 CE 任务，避免与 beam 抢 CPU（async 任务槽
         -- 覆盖式；本键 CE 在 beam 之后投递）——与源码版 async_cancel 同构。
         pcall(function() llm.async_cancel() end)
+        -- 词典读音表（2026-12-04）：带调/方言/形码方案首键自动换表（每方案
+        -- 进程内至多一次；luna 类无调词典判据不过 → 保持/还原，零扰动）。
+        dict_lex_apply(cfg)
         local ctor = _G.Candidate
         local okb, br = pcall(llm.beam_sentences, code, context)
         if okb and type(br) == "table" and br.sentences and br.sentences[1]
                 and ctor then
+            beam_ok = true
             local top = br.sentences[1]
             local function mk(end_off, text, words)
                 if type(text) ~= "string" or text == "" or end_off <= 0
@@ -2667,6 +2825,17 @@ return function(translation, env)
                     end
                 end
                 all = merged
+            end
+        end
+        -- OOV 注入（2026-12-04，仅整句模式）：beam 词边界候选挑引擎没有的
+        -- (text,span) 注入——词典缺词的低频词也能上候选。单 token 天然免费
+        --（CE1 来自 ctx 行，零额外 decode），照常进准入/CE/融合；显示序
+        -- 恒置菜单尾（见下方显示序块）。宁缺毋滥，注入 ≤ OOV.max。
+        if beam_ok then
+            local n_inj = oov_inject(br, all, seg_start, seg_end, ctor)
+            if n_inj > 0 and cfg.debug_fusion then
+                live("X|scope=oov|msg=inject " .. n_inj .. " code=" ..
+                     live_esc(code))
             end
         end
     end
@@ -2815,19 +2984,28 @@ return function(translation, env)
     -- 走这条（其余保持旧行为：跳过，W 记 ctx_empty）。
     -- 组合区已确认前缀 prefix_text 非空 = 已有临时上文 → 不进 freq_only，
     -- 下一键自动回到完整 CE 融合（"选一次 phrase 就有了上文"）。
-    local freq_only = (context == "" and prefix_text == "" and gen ~= nil
-            and _G.llm_prefix_confirm)
-            -- 统一整句 beam：自带「。，」锚/上文前缀，空上文照常出句；
-            -- 其余引擎候选走 freq_only 融合（无 CE）
-            or (beam_mode and context == "" and prefix_text == "")
-    if context == "" and prefix_text == "" and not freq_only then
-        if wid then
-            _G.llm_write_w(wid, ctx_src, code, context, engine_top, {}, {},
-                           tick, "skip", "ctx_empty", false, "")
+    -- 2026-12-04 统一上文规则（与源码版同门，A/B RIME_LLM_CTX_UNIFIED=0 回
+    -- 旧口径）：空上文/1 字 → C++ ctx_ids_with_prefix 垫「。」锚后照常算 CE
+    --（n0 锚定 CE 对不开 CE 净 +19 修21:坏2）——不再 ctx_empty 跳过、不再
+    -- freq_only 无 CE 融合，整窗走完整 CE 路径。
+    local freq_only = false
+    if CTX_UNIFIED then
+        -- unified：空上文照常进 CE 路径（恒有「。」锚 ids）
+    else
+        freq_only = (context == "" and prefix_text == "" and gen ~= nil
+                and _G.llm_prefix_confirm)
+                -- 统一整句 beam：自带「。，」锚/上文前缀，空上文照常出句；
+                -- 其余引擎候选走 freq_only 融合（无 CE）
+                or (beam_mode and context == "" and prefix_text == "")
+        if context == "" and prefix_text == "" and not freq_only then
+            if wid then
+                _G.llm_write_w(wid, ctx_src, code, context, engine_top, {}, {},
+                               tick, "skip", "ctx_empty", false, "")
+            end
+            live("S|" .. os.date("%H:%M:%S") .. "|ctx_empty|" ..
+                 live_esc(code) .. "|" .. live_esc(ctx_src))
+            for _, c in ipairs(all) do yield(c) end; return
         end
-        live("S|" .. os.date("%H:%M:%S") .. "|ctx_empty|" ..
-             live_esc(code) .. "|" .. live_esc(ctx_src))
-        for _, c in ipairs(all) do yield(c) end; return
     end
     if freq_only then
         live("S|" .. os.date("%H:%M:%S") .. "|freq_only|" ..
@@ -3533,7 +3711,23 @@ return function(translation, env)
                 end
                 return a.i < b.i
             end)
+            -- OOV 注入词不参与 span 排序、恒置菜单尾（2026-12-04 晚定案，
+            -- 与源码版同构）：多 piece 片段/同音变体的 share 天然顶格，span
+            -- 降序会把它们顶到菜单上部冒泡词典候选；置尾后词典候选永不
+            -- 位移，真 OOV 词翻页可达（≤ OOV.max 条）。
+            local oov_tail = {}
+            local wq = 0
+            for i = 1, #seq do
+                if seq[i].c.type == "llm_oov" then
+                    oov_tail[#oov_tail + 1] = seq[i].c
+                else
+                    wq = wq + 1
+                    seq[wq] = seq[i]
+                end
+            end
+            for i = #seq, wq + 1, -1 do seq[i] = nil end
             for _, x in ipairs(seq) do out[#out + 1] = x.c end
+            for _, c in ipairs(oov_tail) do out[#out + 1] = c end
         else
             for _, c in ipairs(ordered) do out[#out + 1] = c end
             for _, e in ipairs(layer1) do

@@ -17,6 +17,7 @@
 #define RIME_GEAR_LLM_BEAM_H_
 
 #include <atomic>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,19 @@ struct Sentence {
   double score = 0.0;
 };
 
+// 编码约束词候选（2026-12-04 统一解码 Step C；2026-12-04 晚 OOV 注入扩展）：
+// beam 逐步扩展的每个 token 都是 trie 终端的词级 piece 完成项——单 piece
+// 直接成词，另沿假设回看拼 2..`RIME_LLM_OOV_PIECES` 个相邻 piece 成多
+// piece 词（充电|宝 → 充电宝，零额外 decode）；filter 终审后注入候选列表。
+struct WordCand {
+  std::string text;
+  int start = 0;      // 覆盖 code 起点
+  int end = 0;        // 覆盖 code 终点
+  double alpha = 0.0; // 路径质量 h.total()（跨路径 logaddexp 合并）
+  double share = 0.0; // alpha / 末位置桶总质量（0..1；剪枝截尾 → 略偏高）
+  int pieces = 1;     // 构成 piece 数（多 piece = 相邻 token 拼接）
+};
+
 struct Result {
   bool ok = false;
   std::vector<Sentence> sentences;   // 分数降序、文本去重
@@ -51,25 +65,58 @@ struct Result {
   std::string prefix;                // 首选句的最长自信**严格前缀**（可空）
   int prefix_end = 0;                // prefix 覆盖的 code 偏移
   int n_tokens = 0;                  // 首选句 token 数
+  double pfull = 0.0;                // 整句置信 p_末（调试 GUI B 行，2026-12-04）
+  std::vector<WordCand> words;       // 词边界候选（share 降序、(text,start,end)
+                                     // logaddexp 合并、每 span ≤4、cap 16）
   double ms = 0.0;
+};
+
+// 词典读音表条目（2026-12-04 llm_dict_lex 推导产物）：token id → 音节
+// 序列读音（方案词典 canonical 码，如 terra 的 zhong1；形码 = 2 码块）。
+struct LexEntry {
+  int tid = 0;
+  std::vector<std::string> syls;  // 音节序列（trie 路径 = 逐音节子节点）
 };
 
 class Beam {
  public:
   static Beam &Instance();
 
-  // 模型就绪后调用（load_model 线程）。vocab 词表须为 Chime 36,864。
-  bool Init(llama_model *model, const llama_vocab *vocab, int n_threads);
-  // 模型卸载前调用（先于 llama_model_free）。
+  // 模型就绪后调用（load_model 线程）。ext_ctx = filter 的共享 context
+  //（2026-12-04 单 context 合并，beam 分区 seq [64..255]）；ctx_mu =
+  // 推理全局锁（filter 的 g_mutex）。vocab 词表须为 Chime 36,864。
+  bool Init(llama_model *model, const llama_vocab *vocab, int n_threads,
+            llama_context *ext_ctx, std::mutex *ctx_mu);
+  // 模型卸载前调用（先于 llama_model_free）。**调用方必须已持 ctx_mu**
+  //（unload_model 持 g_mutex 调入）；本函数不加锁、不释放 ctx
+  //（ctx 归 filter），只解除引用。
   void Shutdown();
   void ResetCache();
   bool ready() const { return ready_.load(); }
 
   // code = 活动段切片；ctx = 归一化上文（不含组合区）。
-  // lattice 非空且与 code 同坐标系时用它；否则自建全拼 + 简拼音节格
-  // （插件版无 RimeLattice）。
+  // lattice 非空且与 code 同坐标系时使用它，否则按全拼音节集自建。
   bool Run(const std::string &code, const std::string &ctx,
            const std::vector<LatEdge> *lattice, Result *out);
+
+  // 前缀交接（2026-12-04 Step B，统一上文规则）：ctx_ids = filter 权威
+  // 上下文 token（与词 CE 同一序列，KV 已在共享池 seq 0 上），
+  // root_logits = ctx 末位 logits（filter 的 ensure_ctx_kv 产出）。
+  // beam 不再 prefill 上文——根假设 seq_cp 自 seq 0。
+  bool Run(const std::string &code, const std::vector<uint32_t> &ctx_ids,
+           const std::vector<float> &root_logits,
+           const std::vector<LatEdge> *lattice, Result *out);
+
+  // 词典读音推导源快照（2026-12-04，llm_dict_lex 消费）：token 表面 +
+  // 编译期基准读音（tid → 读音列表，读音 = 音节序列）。内部短持 ctx 锁
+  // 拷贝（约几 MB，一次性）。
+  void SnapshotForLex(std::vector<std::string> *texts,
+                      std::vector<std::vector<std::vector<std::string>>> *base);
+  // 换词典读音表（llm_dict_lex 推导产物，2026-12-04）：trie 在锁外重建
+  //（纯 CPU，几十 ms），ctx 锁内换指针 + 重置增量状态缓存（KV seq 复用/
+  // pos_hyps 快照跨读音表不可信）。失败（空表/未就绪）返回 false，现表
+  // 保持不变。
+  bool ApplyLex(const std::vector<LexEntry> &entries);
 
  private:
   Beam() = default;
@@ -80,7 +127,9 @@ class Beam {
   Impl *impl_ = nullptr;
   std::atomic<bool> ready_{false};
 
-  bool RunLocked(const std::string &code, const std::string &ctx,
+  bool RunLocked(const std::string &code,
+                 const std::vector<uint32_t> &prefix_ids,
+                 const std::vector<float> &root_logits, bool ext_prefix,
                  const std::vector<LatEdge> *lattice, Result *out);
 };
 

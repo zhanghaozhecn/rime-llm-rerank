@@ -1,5 +1,33 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-04 两版进度（与源码版同步）**：
+> - **单 context 统一解码**：CE 与 beam 合并一个 llama 池
+>   （n_ctx 4096 / n_seq_max 256，KV 192MiB；CE 分区 seq [0..63]、beam
+>   分区 [64..255]，清池一律分区 scoped）——两池合一省 ~98MB，beam 不再
+>   自建 context。
+> - **统一上文规则**：上文字符 ≤1（含空）→ 垫「。」锚、≥1 token 裸用
+>   （删 n==1 锚）——空上文窗口照常算 CE（不再 ctx_empty/freq_only）。
+>   beam 与词 CE 共用同一上文序列（Step B 前缀交接：beam 根假设 seq_cp
+>   自共享池 seq 0，不再自行 prefill）。
+> - **OOV 注入候选列表（仅整句）**：beam 词边界候选（单/多 piece 回看拼
+>   词，share 门 0.02、start==0、覆盖 4–12 字母、每 span ≤2、全局 ≤3、
+>   多 piece 是首选句前缀拒注）注入 `llm_oov` 类型候选——词典缺词的低频
+>   词也能上候选；显示序恒置菜单尾、词典候选永不位移。
+> - **方案词典自动读音推导（方案使用者零配置）**：整句模式首键从方案
+>   `script_translator` 词典（dict.yaml）自动推导 beam 读音表换上
+>   （`llm.dict_lex`）。带调拼音（地球拼音）/ 方言拼音（吴语 wugniu）/ 
+>   形码方案全自动；无调全拼（luna 类）判据不过自动保持编译期表，
+>   **零扰动**；切方案自动还原（F4 互切共享一个 Beam 单例）。缓存
+>   `llm_rerank/<方案>/beam_lex.bin`（dict 路径+mtime+size+词表键）。
+>   简→繁桥内置（OpenCC STCharacters 构建期资产，繁体词典同样 99%+ 覆盖）。
+>   已知边界：插件版无 RimeLattice，带调方案的**调键打法**（`- / < \`）需
+>   speller 改数字调（`1-5`）才可达 beam；吴拼等纯字母码方案无此限制。
+> - beam walk 状态记忆化 + seq 池耗尽优雅降级（长码冷键不再断言崩溃）。
+> - 验证：smoke_beam / smoke_beam_filter（13/13）/ smoke_beam_parity
+>   （增量 vs 全量逐位一致）/ smoke_dict_lex（9/9：luna kept、terra
+>   applied + 带调码出句、缓存命中、luna 还原、wugniu applied +
+>   `meqchij→默契`）。
+
 > **2026-12-03 两版进度**：
 > - **CE 口径已同步**：插件版与源码版一致 = **CE1–4 + 尾长项**
 >   （`L = c1 + 1.10·c2 + 0.60·c3 + 0.45·c4 + 0.20·max(0, ntok−4)`），准入 =
@@ -28,7 +56,7 @@
 6. **点『复制文件』**（部署 `rime_llm.dll` + 三个 lua，其中 `prefix_gate_model.lua` 是前缀确认门模型，缺它自动回退旧 ce1 门）→ 再点 **『保存并生效』**（写进方案并自动重新部署）。
 7. **验证**：**连打两个词**——先打 `nihao` 选「你好」上屏，再打 `shijie`，第二个词起重排生效（候选顺序按上文语义变化）。**光标前没有文字时不重排**：重排至少要 1 个上文 token，刚装好（或空文档、刚切窗口）打第一个词时上文为空，引擎直接按原顺序放行，属预期。想确凿看到"上文来源/内容 + 每个候选的分数"：开 [实时调试窗口](#实时调试窗口)（`debug\open_debug_window.bat`，方案里把 `debug_fusion` 勾上再保存生效）。没生效：托盘小狼毫 → **重新部署**。
 
-后续微调都在同一页：`触发条件`（`编码匹配` 正则；**选整句三档时该项锁定为 `.{2,}`**；**模式**为 4 个互斥单选：字词 / 整句（LLM Beam 组句）/ 整句（ngram+LLM重排组句）/ 整句（ngram+前缀自动选择））与 `推理规模`（上文 token / 候选数 / **CPU 线程——点右边『实测线程数』让本机实测给推荐值**）→ **保存并生效**；模型换位置用 **『浏览…』** 选 `.gguf`（**必须是绝对路径**）。不想要了：点 **『剥离』**（组件行与配置节一起删，自动重新部署），再删安装目录里的 `rime_llm.dll` 与 `%APPDATA%\Rime\lua\` 下三个 lua（`llm_filter.lua` / `llm_processor.lua` / `prefix_gate_model.lua`）即为完全卸载。
+后续微调都在同一页：`触发条件`（`编码匹配` 正则；**选整句时该项锁定为 `.{2,}`**；**模式**为 2 个互斥单选：字词 / 整句（LLM Beam 组句）——旧 ngram 两档已退役）与 `推理规模`（上文 token / 候选数 / **CPU 线程——点右边『实测线程数』让本机实测给推荐值**）→ **保存并生效**；模型换位置用 **『浏览…』** 选 `.gguf`（**必须是绝对路径**）。不想要了：点 **『剥离』**（组件行与配置节一起删，自动重新部署），再删安装目录里的 `rime_llm.dll` 与 `%APPDATA%\Rime\lua\` 下三个 lua（`llm_filter.lua` / `llm_processor.lua` / `prefix_gate_model.lua`）即为完全卸载。
 
 ---
 

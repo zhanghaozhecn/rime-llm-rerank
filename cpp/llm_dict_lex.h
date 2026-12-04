@@ -1,0 +1,61 @@
+// llm_dict_lex.h — 方案词典自动读音推导（2026-12-04）。
+//
+// 目的：带调拼音 / 方言拼音 / 固定码形码方案的整句模式，读音配置必须
+// 全自动（方案使用者零配置）。本组件从方案 script_translator 使用的
+// 词典（<dict>.dict.yaml）解析字/词读音，为 Chime 词表的每个 CJK
+// token 推导读音（音节序列），产出 Beam::ApplyLex 换表条目。
+//
+// 关键点：
+// - 词典码 = canonical 音节串（如 terra 的 zhong1；形码 = 2 码块），
+//   与 script_translator 发布的 RimeLattice canonical 音节同源，beam
+//   trie 直接可用；
+// - Chime token 表面为简体，繁体取向词典（地球拼音等）经简→繁桥
+//   （llm_s2t_table.h，OpenCC STCharacters 生成）查读音；
+// - 拼音形码用 Chime 无调基准读音做投影过滤（组合的无调投影 ∈ 该
+//   token 基准读音集才保留），防组合爆炸 + 去错组合；非拼音码（形码）
+//   不过滤，按权重 cap；
+// - 推导结果缓存 llm_rerank/<方案>/beam_lex.bin（键 = dict 路径 +
+//   mtime + size + n_vocab）。
+#ifndef RIME_GEAR_LLM_DICT_LEX_H_
+#define RIME_GEAR_LLM_DICT_LEX_H_
+
+#include <string>
+#include <vector>
+
+#include "llm_beam.h"
+
+namespace rime_llm_dict_lex {
+
+// 推导结果：token 读音条目（tid 升序）+ 统计。
+struct LexResult {
+  std::vector<rime_llm_beam::LexEntry> entries;
+  int covered = 0;            // 有读音的 CJK token 数
+  int cjk_tokens = 0;         // CJK token 总数
+  int word_hits = 0;          // 词级读音命中的 token 数
+  int base_filtered = 0;      // 拼音投影过滤保留的组合数（诊断）
+  double seconds = 0.0;       // 推导耗时
+  bool alpha_codes = false;   // 词典码形以字母段为主（连写兼容；luna/terra/形码均真）
+  double toned_frac = 0.0;    // 带调数字尾码占比（terra ≈1；luna/形码 ≈0）
+  double unknown_syls_frac = 0.0;  // 推导音节 ∉ 编译期音节集 占比（异体系判据）
+  std::string dict_path;
+  unsigned long long dict_mtime = 0;
+  unsigned long long dict_size = 0;
+  unsigned int n_vocab = 0;
+};
+
+// 推导：dict 文件 + token 表面 + 编译期基准读音（投影过滤基准）→ 结果。
+bool Derive(const std::string &dict_path,
+            const std::vector<std::string> &tok_text,
+            const std::vector<std::vector<std::vector<std::string>>> &base,
+            LexResult *out);
+
+// 缓存（llm_rerank/<方案>/beam_lex.bin）。Load 校验头（dict 路径一致 +
+// mtime + size + n_vocab 一致），失配返回 false。
+bool LoadCache(const std::string &cache_path,
+               const std::string &dict_path_expect, unsigned n_vocab_expect,
+               LexResult *out);
+bool SaveCache(const std::string &cache_path, const LexResult &res);
+
+}  // namespace rime_llm_dict_lex
+
+#endif  // RIME_GEAR_LLM_DICT_LEX_H_

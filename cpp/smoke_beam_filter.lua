@@ -123,9 +123,11 @@ end
 check("A4 beam 文本不进 CE 窗", not inwin, table.concat(win, ","))
 
 -- B：jttqzm 不全自信 → 候选 2 = 最长自信前缀（span 截断）
+-- 2026-12-04 统一上文规则：空上文垫「。」锚（原裸 BOS），jttqzm 首选
+-- 随锚定分布变化（怎么 → 真美）；候选 2 仍是其最长自信前缀。
 run({ mkc("今天天气", 0, 4), mkc("具体", 0, 4), mkc("今天", 0, 2) },
     "jttqzm", 6)
-check("B1 候选 1 = 今天天气怎么", OUT[1] and OUT[1].text == "今天天气怎么",
+check("B1 候选 1 = 今天天气真美", OUT[1] and OUT[1].text == "今天天气真美",
       OUT[1] and OUT[1].text)
 check("B2 候选 2 = 自信前缀 今天天气@4",
       OUT[2] and OUT[2].text == "今天天气" and OUT[2]._end == 4,
