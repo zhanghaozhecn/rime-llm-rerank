@@ -18,8 +18,9 @@
  * 的根因）→ 该词表改走贪心分词（≤6 字/跳空白/unk=1），与生产同构；其它
  * 模型仍走 llama_tokenize。
  *
- * 2026-11-28：context 口径随生产切 kv_unified=true；2026-12-03 起
- * n_ctx=2048 / n_seq_max=64（CE1-4 生产口径）。分裂式会把多 seq 批逐序列
+ * 2026-11-28：context 口径随生产切 kv_unified=true；2026-12-04 起
+ * n_ctx=4096 / n_seq_max=256（单 context 统一解码生产口径；CE+beam 合并
+ * 一池）。分裂式会把多 seq 批逐序列
  * 拆 ubatch（每行 9.1ms vs unified 6.2ms）；A/B：RIME_LLM_KV_UNIFIED=0。
  * 扫描改为两段：4-8 步进 1 + 10 起步进 2 到逻辑核数（2026-11-28 用户定案；
  * 超物理核照测不推荐，[RESULT] tested= 字段描述实际扫描段）。
@@ -96,7 +97,7 @@ static const int kP2Start = 10;     // 疏扫段起点（2026-11-28 用户定案
 static const int kP2Step = 2;       // 疏扫段步进，到逻辑核数为止
 static const int kMinCoresToTest = 5;      // < 5 逻辑核 = 不实测，直接取最大
 static const double kRecThreshold = 1.05;  // rec = 最优 × 1.05 以内的最小线程
-static const int g_n_seq_max_prod = 64;    // 生产 n_seq_max（2026-12-03 CE1-4）
+static const int g_n_seq_max_prod = 256;   // 生产 n_seq_max（2026-12-04 单池）
 
 static llama_model *g_model;
 static const llama_vocab *g_vocab;
@@ -536,10 +537,10 @@ int main(int argc, char **argv) {
   for (size_t si = 0; si < scan.size(); si++) {
     int thr = scan[si];
     llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = 2048;                           // 生产口径（2026-12-03 CE1-4 ctx2048）
+    cp.n_ctx = 4096;                           // 生产口径（2026-12-04 单池 ctx4096）
     cp.n_threads = thr;
     cp.n_threads_batch = thr;
-    cp.n_seq_max = g_n_seq_max_prod;           // 生产口径 64
+    cp.n_seq_max = g_n_seq_max_prod;           // 生产口径 256
     // 生产口径 kv_unified=true（2026-11-28）：false 会把多 seq 批逐序列拆
     // ubatch（每行 9.1ms/行），unified 后 6.2ms/行，最优线程数随之上移
     // （5→8）。A/B：RIME_LLM_KV_UNIFIED=0 回分裂式口径。
