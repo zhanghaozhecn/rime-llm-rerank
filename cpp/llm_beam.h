@@ -58,6 +58,23 @@ struct WordCand {
   int pieces = 1;     // 构成 piece 数（多 piece = 相邻 token 拼接）
 };
 
+// CE step1 合批（2026-12-05）：lua 在 beam_sentences 前把评分窗超集候选
+// 文本交进来，C++ 预计划（去重首 token + seq_cp worker seq）后搭 beam 首个
+// 位置 decode 的同一批次——省掉 score_batch 独立 step2 decode 的一道
+// ~8.7ms 权重流式地板。抓取的 (max,lse,logits) 经 HandedStep1 快照随
+// async_submit 交给 worker。
+struct ExtraRow {
+  int seq = 0;
+  int token = 0;
+  int pos = 0;
+};
+struct ExtraOut {
+  bool decoded = false;               // 合批 decode 真的发生且成功
+  std::vector<float> rmax;            // 每行 CE_LSE max
+  std::vector<double> rlse;           // 每行 CE_LSE lse
+  std::vector<std::vector<float>> logits;  // 每行全词表 logits（抓取副本）
+};
+
 struct Result {
   bool ok = false;
   std::vector<Sentence> sentences;   // 分数降序、文本去重
@@ -117,6 +134,16 @@ class Beam {
            const std::vector<float> &root_logits,
            const std::vector<LatEdge> *lattice, Result *out);
 
+  // CE step1 合批版（2026-12-05）：extra 行搭本键**首个**位置 decode 的
+  // 同批次（只附一次）；decode 成功后抓各行 logits + CE_LSE 到 extra_out。
+  // 返回 false 或 extra_out->decoded=false 时调用方须回退独立 step2 decode
+  // 并自行清理 extra 行的 worker seq。须持 ctx_mu 调用（合例行与 beam
+  // 共享同一 ubatch，必须同一锁内）——本重载**不再自行加锁**。
+  bool Run(const std::string &code, const std::vector<uint32_t> &ctx_ids,
+           const std::vector<float> &root_logits,
+           const std::vector<LatEdge> *lattice, Result *out,
+           const std::vector<ExtraRow> *extra, ExtraOut *extra_out);
+
   // 词典读音推导源快照（2026-12-04，llm_dict_lex 消费）：token 表面 +
   // 编译期基准读音（tid → 读音列表，读音 = 音节序列）。内部短持 ctx 锁
   // 拷贝（约几 MB，一次性）。
@@ -140,7 +167,9 @@ class Beam {
   bool RunLocked(const std::string &code,
                  const std::vector<uint32_t> &prefix_ids,
                  const std::vector<float> &root_logits, bool ext_prefix,
-                 const std::vector<LatEdge> *lattice, Result *out);
+                 const std::vector<LatEdge> *lattice, Result *out,
+                 const std::vector<ExtraRow> *extra = nullptr,
+                 ExtraOut *extra_out = nullptr);
 };
 
 }  // namespace rime_llm_beam

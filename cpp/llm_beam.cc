@@ -662,11 +662,30 @@ bool Beam::Run(const std::string &code, const std::vector<uint32_t> &ctx_ids,
   return RunLocked(code, ctx_ids, root_logits, true, lattice, out);
 }
 
+bool Beam::Run(const std::string &code, const std::vector<uint32_t> &ctx_ids,
+               const std::vector<float> &root_logits,
+               const std::vector<LatEdge> *lattice, Result *out,
+               const std::vector<ExtraRow> *extra, ExtraOut *extra_out) {
+  if (!ready_ || !impl_ || !out) return false;
+  Impl &s = *impl_;
+  if (!s.ctx || !s.ctx_mu) return false;
+  if (ctx_ids.empty() || (int)root_logits.size() != s.n_vocab) return false;
+  if (extra && (!extra_out || extra->empty())) {
+    extra = nullptr;
+    extra_out = nullptr;
+  }
+  // 合批版不加锁：调用方（rime_llm.cpp 预计划块）已在 g_mutex 内（seq_cp
+  // 与本 decode 必须同一锁串行）。
+  return RunLocked(code, ctx_ids, root_logits, true, lattice, out, extra,
+                   extra_out);
+}
+
 bool Beam::RunLocked(const std::string &code,
                      const std::vector<uint32_t> &prefix_ids,
                      const std::vector<float> &root_logits_in,
                      bool ext_prefix, const std::vector<LatEdge> *lattice,
-                     Result *out) {
+                     Result *out, const std::vector<ExtraRow> *extra,
+                     ExtraOut *extra_out) {
   Impl &s = *impl_;
   const int n = (int)code.size();
   if (n == 0) return false;
@@ -677,6 +696,9 @@ bool Beam::RunLocked(const std::string &code,
   llama_memory_t mem = s.mem();
 
   const int prefix_len = (int)prefix_ids.size();
+
+  // CE step1 合批状态（跨位置：只附首个 decode 一次）
+  bool extra_attached = false;
 
   // ── 音节格（外部 RimeLattice 优先，缺失回退全拼音节集）──
   struct SylEdge {
@@ -1227,7 +1249,12 @@ bool Beam::RunLocked(const std::string &code,
       m = w;
       active.resize((size_t)w);  // 同步压缩（contrib/扩展循环按 active.size() 走）
     }
-    llama_batch b = llama_batch_init(total_rows > 0 ? total_rows : 1, 0, 1);
+    // CE step1 合批行（2026-12-05）：只附在本键首个位置 decode 一次；
+    // 之后位置（回删/多音节键的续 decode）不再附。
+    const int n_extra =
+        (extra && extra_out && !extra_attached) ? (int)extra->size() : 0;
+    const int batch_rows = total_rows + n_extra;
+    llama_batch b = llama_batch_init(batch_rows > 0 ? batch_rows : 1, 0, 1);
     b.n_tokens = 0;
     int row = 0;
     int dbg_cached_now = 0;
@@ -1237,9 +1264,9 @@ bool Beam::RunLocked(const std::string &code,
         dbg_hits++;
       }
     dbg_rows += total_rows;
-    beam_log("beam: pos=%d m=%d cached=%d rows=%d", pos, m, dbg_cached_now,
-             total_rows);
-    if (total_rows > 0) {
+    beam_log("beam: pos=%d m=%d cached=%d rows=%d extra=%d", pos, m,
+             dbg_cached_now, total_rows, n_extra);
+    if (batch_rows > 0) {
       for (int i = 0; i < m; i++) {
         if (active[(size_t)i].state_seq >= 0) continue;
         if (active[(size_t)i].parent_seq >= 0) {
@@ -1272,6 +1299,16 @@ bool Beam::RunLocked(const std::string &code,
           logit_row[(size_t)i] = r0 + prefix_len + nt - 1;
         }
       }
+      // 附 extra 行（worker seq KV 已由调用方 seq_cp 备好；logits=1 触发
+      // 输出与图内 CE_LSE）。
+      const int extra_row_base = row;
+      for (int e = 0; e < n_extra; e++, row++) {
+        b.token[row] = (llama_token)(*extra)[(size_t)e].token;
+        b.pos[row] = (llama_pos)(*extra)[(size_t)e].pos;
+        b.n_seq_id[row] = 1;
+        b.seq_id[row][0] = (llama_seq_id)(*extra)[(size_t)e].seq;
+        b.logits[row] = 1;
+      }
       b.n_tokens = row;
       if (llama_decode(s.ctx, b) != 0) {
         beam_log("beam: decode failed pos=%d m=%d rows=%d max_seq=%d reused=%d",
@@ -1279,6 +1316,30 @@ bool Beam::RunLocked(const std::string &code,
         llama_batch_free(b);
         return false;
       }
+      // 抓取 extra 行的 logits + CE_LSE（下一次 decode 会覆盖输出缓冲，
+      // 必须在本批 decode 后立即复制）。任一行抓取失败 → decoded=false，
+      // 调用方整组回退独立 step2 decode。
+      if (n_extra > 0) {
+        extra_out->decoded = true;
+        extra_out->rmax.assign((size_t)n_extra, 0.0f);
+        extra_out->rlse.assign((size_t)n_extra, 0.0);
+        extra_out->logits.assign((size_t)n_extra, {});
+        for (int e = 0; e < n_extra; e++) {
+          int rr = extra_row_base + e;
+          const double *cl = llama_get_ce_lse(s.ctx, rr);
+          const float *l = llama_get_logits_ith(s.ctx, rr);
+          if (cl && l) {
+            extra_out->rmax[(size_t)e] = (float)cl[0];
+            extra_out->rlse[(size_t)e] = cl[1];
+            extra_out->logits[(size_t)e].assign(l, l + s.n_vocab);
+          } else {
+            extra_out->decoded = false;
+            beam_log("beam: extra row capture failed e=%d", e);
+            break;
+          }
+        }
+      }
+      extra_attached = true;  // 首个 decode 已带过（无论成败）
     }
     llama_batch_free(b);
     auto logits_of = [&](int i) -> const float * {

@@ -16,7 +16,10 @@ assert(rl.is_ready(), "model not ready")
 assert(type(rl.beam_sentences) == "function", "beam_sentences missing")
 
 local function show(code, ctx, tag)
-    local r = rl.beam_sentences(code, ctx or "")
+    -- CE step1 合批（2026-12-05）：第 3 参传候选文本表（超集预计划）——
+    -- 模拟 lua 侧传入；C++ 侧 ctx 防御比对保证语义安全。
+    local texts = { "今天", "天气", "我们", "中国", "人民" }
+    local r = rl.beam_sentences(code, ctx or "", texts)
     if type(r) ~= "table" then
         print(string.format("[%s] %s -> nil", tag or "cold", code))
         return

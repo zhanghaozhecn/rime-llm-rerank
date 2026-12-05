@@ -1639,6 +1639,23 @@ static const float * ensure_ctx_kv(const std::vector<llama_token> & ctx_ids,
 // CE1 后(Step2 前) / Step2 后(Step3 前)：批 decode 单步 ~10-25ms，Step
 // 粒度中断足够（2026-11-22 异步基建，两版同构）。同步调用（lua_score/
 // 冒烟）传缺省 nullptr/0，恒走完。
+// CE step1 合批交接（2026-12-05）：lua_beam_sentences 前把评分窗超集候选
+// 文本的 step1 行搭 beam 首位置 decode；抓到的 (max,lse,logits) 按首
+// token 索引打包，经 g_last_handed → AsyncTask 快照交给 worker——
+// score_batch Step2 对命中的行零 decode 直接取 CE2（KV 已在该 seq 上，
+// step3 照常续 decode），未命中行回退独立补 decode（数值口径 = 图内
+// CE_LSE 同式，仅 ubatch 形状差的低位浮点漂移，融合序不受影响）。
+struct HandedStep1 {
+    bool valid = false;
+    int ctx_len = 0;
+    std::vector<llama_token> ctx_ids;   // 防御比对（不匹配整组弃用）
+    std::vector<llama_token> toks;      // 去重首 token（下标 i 的 seq = i+1）
+    std::vector<float> rmax;
+    std::vector<double> rlse;
+    std::vector<std::vector<float>> logits;
+    int n_seq = 0;                      // 已占 worker seq 数（1..n_seq）
+};
+
 static bool score_batch(const std::vector<llama_token> & ctx_ids,
                          const std::vector<std::vector<llama_token>> & cands,
                          std::vector<double> & scores_out,
@@ -1647,7 +1664,8 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
                          const std::atomic<long> * cancel_gen = nullptr,
                          long my_gen = 0,
                          const std::vector<rime_llm_beam::Result::PathRow> *
-                             beam_paths = nullptr) {
+                             beam_paths = nullptr,
+                         const HandedStep1 * handed = nullptr) {
     scores_out.assign(cands.size(), -1e10);
     if (ce3_out)  // 三分量初值 NaN（缺 token / 失败位 → 调试端显示空）
         ce3_out->assign(cands.size(), {NAN, NAN, NAN});
@@ -1751,8 +1769,18 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
         log_msg("beam_rows: free=%d/%d paths=%zu", n_beam_free, n_cands,
                 beam_paths ? beam_paths->size() : (size_t)0);
 
-    // 中断检查（Step2 前）：此时未分配 worker seq，无 KV 泄漏
-    if (cancelled()) return false;
+    // 中断检查（Step2 前）：非合批路径此时未分配 worker seq（无 KV 泄漏）；
+    // 合批版 handed 行的 KV 已在 beam 里 decode（seq 1..n_seq）——取消一并
+    // 释放（残留由下次 beam_sentences 预计划的 seq_rm 1..16 自愈兜底）。
+    if (cancelled()) {
+        if (handed && handed->valid && handed->ctx_len == ctx_len &&
+                handed->ctx_ids == ctx_ids) {
+            auto *memc = llama_get_memory(g_ctx);
+            for (int s = 1; s <= handed->n_seq; s++)
+                llama_memory_seq_rm(memc, s, 0, -1);
+        }
+        return false;
+    }
 
     // ---- Step 2/3: 前缀去重批量 decode（2026-11-07，两版同步）----
     // 行按"已解码前缀"分组：step2 行 = 候选首 token（去重）；step3 行 =
@@ -1794,53 +1822,106 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
 
     bool step2_ok = false;
     bool step3_ok = false;
+    // CE step1 合批（2026-12-05）：handed 命中的首 token 行零 decode 直接取
+    // CE2（KV 已在 handed seq 上，step3 续 decode 照常）；缺失行回退独立
+    // 补 decode。r2_seq[u] = 首 token 的 worker seq（step3 复用基准）。
+    std::unordered_map<llama_token, int> hand_idx;
+    bool hand_ok = handed && handed->valid && handed->ctx_len == ctx_len &&
+                   handed->ctx_ids == ctx_ids;
+    if (hand_ok) {
+        for (int i = 0; i < (int)handed->toks.size(); i++)
+            hand_idx[handed->toks[i]] = i;
+    }
+    std::vector<int> r2_seq(U, 0);
+    int fresh = 0;  // 已分配到的最大 worker seq（handed 占 1..n_seq）
     if (U > 0) {
         auto ts2_0 = std::chrono::high_resolution_clock::now();
-        // KV copy ctx (seq 0) → 每个 step2 行一条 worker seq
-        for (int u = 0; u < U; u++)
-            llama_memory_seq_cp(llama_get_memory(g_ctx), 0, u + 1, 0, -1);
-        seq_top = U;
+        if (hand_ok) fresh = handed->n_seq;
+        // 分配 seq：命中 handed 直接用其 seq；缺失行分配新 seq 待补 decode
+        std::vector<int> miss;
+        for (int u = 0; u < U; u++) {
+            auto it = hand_ok ? hand_idx.find(r2_tok[u]) : hand_idx.end();
+            if (it != hand_idx.end()) {
+                r2_seq[u] = it->second + 1;   // handed 下标 i 的 seq = i+1
+            } else {
+                r2_seq[u] = ++fresh;
+                miss.push_back(u);
+            }
+        }
+        seq_top = fresh;
         auto ts2_kv = std::chrono::high_resolution_clock::now();
 
-        llama_batch b2 = llama_batch_init(U, 0, U);
-        for (int u = 0; u < U; u++) {
-            b2.token[u] = r2_tok[u];
-            b2.pos[u] = ctx_len;
-            b2.n_seq_id[u] = 1;
-            b2.seq_id[u][0] = u + 1;
-            b2.logits[u] = 1;
-        }
-        b2.n_tokens = U;
-        step2_ok = llama_decode(g_ctx, b2) == 0;
-        if (step2_ok) {
-            // CE 标量抽取（2026-11-28 P0-2 第 2 段）：归一化 (max,lse) 在图内
-            // 算好（ggml CE_LSE op，镜像 patch），宿主只做 O(1) 查表——无扫描
-            // 无并行池。数值逐位同宿主扫描（同循环序 + 同 CRT expf/log）。
-            for (int u = 0; u < U; u++) {
-                const double* cl = llama_get_ce_lse(g_ctx, u);
-                float* l = llama_get_logits_ith(g_ctx, u);
-                if (!cl || !l) {
-                    for (int ci : r2_cands[u]) ce_sum[ci] = -1e10;
-                    if (ce3_out) for (int ci : r2_cands[u]) (*ce3_out)[ci] = {NAN, NAN, NAN};
-                    continue;
+        step2_ok = true;
+        if (!miss.empty()) {
+            // KV copy ctx (seq 0) → 补 decode 行各一条 worker seq
+            for (int u : miss)
+                llama_memory_seq_cp(llama_get_memory(g_ctx), 0, r2_seq[u], 0, -1);
+
+            llama_batch b2 = llama_batch_init((int)miss.size(), 0, (int)miss.size());
+            int rr = 0;
+            for (int u : miss) {
+                b2.token[rr] = r2_tok[u];
+                b2.pos[rr] = ctx_len;
+                b2.n_seq_id[rr] = 1;
+                b2.seq_id[rr][0] = r2_seq[u];
+                b2.logits[rr] = 1;
+                rr++;
+            }
+            b2.n_tokens = rr;
+            step2_ok = llama_decode(g_ctx, b2) == 0;
+            if (step2_ok) {
+                // CE 标量抽取（2026-11-28 P0-2 第 2 段）：归一化 (max,lse) 在图内
+                // 算好（ggml CE_LSE op，镜像 patch），宿主只做 O(1) 查表——无扫描
+                // 无并行池。数值逐位同宿主扫描（同循环序 + 同 CRT expf/log）。
+                for (int k = 0; k < rr; k++) {
+                    int u = miss[k];
+                    const double* cl = llama_get_ce_lse(g_ctx, k);
+                    float* l = llama_get_logits_ith(g_ctx, k);
+                    if (!cl || !l) {
+                        for (int ci : r2_cands[u]) ce_sum[ci] = -1e10;
+                        if (ce3_out) for (int ci : r2_cands[u]) (*ce3_out)[ci] = {NAN, NAN, NAN};
+                        continue;
+                    }
+                    const float rm = (float)cl[0];    // float max 的 double 精确投影，还原 = 原值
+                    const double rlse = cl[1];
+                    for (int ci : r2_cands[u]) {
+                        double c2 = -((double)(l[cands[ci][1]] - rm) - rlse);
+                        ce_sum[ci] += kCeW2 * c2;
+                        if (ce3_out) (*ce3_out)[ci][1] = c2;
+                    }
                 }
-                const float rm = (float)cl[0];    // float max 的 double 精确投影，还原 = 原值
-                const double rlse = cl[1];
+            } else {
+                for (int ci : idx2) ce_sum[ci] = -1e10;
+                if (ce3_out) for (int ci : idx2) (*ce3_out)[ci] = {NAN, NAN, NAN};
+                log_msg("WARN: step2 decode failed");
+                // 失败自愈：prep 命中路径无 memory_clear，decode 失败多为 KV 耗尽
+                // （见下方 worker 清理说明）——置无效强制下次 score 走全流程重建
+                g_prep_ready = false;
+            }
+            llama_batch_free(b2);
+        }
+        if (step2_ok) {
+            // handed 命中行的 CE2（beam 合批 decode 时抓取；miss 行已在上方
+            // 抽过——r2_cands 分区不相交，各候选恰一次）。数值 = 图内 CE_LSE
+            // 同式，仅 ubatch 形状差的低位浮点漂移（KV 内容相同），融合序不受
+            // 影响。
+            for (int u = 0; u < U; u++) {
+                auto it = hand_ok ? hand_idx.find(r2_tok[u]) : hand_idx.end();
+                if (it == hand_idx.end()) continue;
+                const int hi = it->second;
+                const float rm = handed->rmax[hi];
+                const double rlse = handed->rlse[hi];
+                const std::vector<float> & hl = handed->logits[hi];
                 for (int ci : r2_cands[u]) {
-                    double c2 = -((double)(l[cands[ci][1]] - rm) - rlse);
+                    double c2 = -((double)(hl[cands[ci][1]] - rm) - rlse);
                     ce_sum[ci] += kCeW2 * c2;
                     if (ce3_out) (*ce3_out)[ci][1] = c2;
                 }
             }
-        } else {
-            for (int ci : idx2) ce_sum[ci] = -1e10;
-            if (ce3_out) for (int ci : idx2) (*ce3_out)[ci] = {NAN, NAN, NAN};
-            log_msg("WARN: step2 decode failed");
-            // 失败自愈：prep 命中路径无 memory_clear，decode 失败多为 KV 耗尽
-            // （见下方 worker 清理说明）——置无效强制下次 score 走全流程重建
-            g_prep_ready = false;
+            if (hand_ok)
+                log_msg("merge: hand rows=%d hit=%d miss=%d", U,
+                        U - (int)miss.size(), (int)miss.size());
         }
-        llama_batch_free(b2);
         auto ts2_1 = std::chrono::high_resolution_clock::now();
         ms2a = std::chrono::duration<double, std::milli>(ts2_kv - ts2_0).count();
         ms2b = std::chrono::duration<double, std::milli>(ts2_1 - ts2_kv).count();
@@ -1857,23 +1938,24 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
             return false;
         }
         auto ts3_0 = std::chrono::high_resolution_clock::now();
-        // seq 分配：每个首 token 的第一个对复用 step2 seq；后续对
+        // seq 分配：每个首 token 的第一个对复用 step2 seq（合批版 = r2_seq，
+        // handed 行的 KV 同样带 [ctx,c0]）；后续对
         // seq_cp(step2 seq → 新 seq)——拷贝发生在 step3 decode 的 update
         // 阶段，取的是 step2 后（ctx+c0）的状态，c1 尚未 decode
         {
             std::vector<int> base_cnt(U, 0);
-            int fresh = U;
+            int fresh3 = seq_top;
             for (auto& r : rows3) {
                 if (r.base < 0) continue;  // 理论不可达（idx3 ⊆ idx2），防御
                 if (++base_cnt[r.base] == 1) {
-                    r.seq = r.base + 1;    // 复用 step2 seq
+                    r.seq = r2_seq[r.base];  // 复用 step2 seq（handed 或补 decode）
                 } else {
-                    r.seq = ++fresh;
+                    r.seq = ++fresh3;
                     llama_memory_seq_cp(llama_get_memory(g_ctx),
-                                        r.base + 1, r.seq, 0, -1);
+                                        r2_seq[r.base], r.seq, 0, -1);
                 }
             }
-            seq_top = fresh;
+            seq_top = fresh3;
         }
         llama_batch b3 = llama_batch_init(V, 0, V);
         for (int v = 0; v < V; v++) {
@@ -2375,11 +2457,18 @@ struct AsyncTask {
     // 存全局，提交时拷贝进任务；worker 侧无竞态）——score_batch 对「token
     // 序列 = 某路径前缀」的候选取导出 CE、不进 decode 行计划。
     std::vector<rime_llm_beam::Result::PathRow> beam_paths;
+    // CE step1 合批交接（2026-12-05）：beam_sentences 预计划 + 合批 decode
+    // 的抓取结果（shared_ptr 免深拷贝；写读两端都在 g_mutex 内，发布经
+    // g_async_mu 快照，无竞态）。
+    std::shared_ptr<HandedStep1> handed;
     std::chrono::steady_clock::time_point enq_at;
 };
 // 免费行扩容（2026-12-05）：最近一次 beam_sentences 的终态路径快照
 //（整句模式 lua 每键刷新；字词模式不调 beam_sentences = 恒空）
 static std::vector<rime_llm_beam::Result::PathRow> g_last_beam_paths;
+// CE step1 合批（2026-12-05）：最近一次 beam_sentences 的合批抓取
+//（定义须在 HandedStep1 之后；提交时随任务发布，字词模式不刷新 = 不投）
+static std::shared_ptr<HandedStep1> g_last_handed;
 static AsyncTask g_async_task;
 
 struct AsyncRes {
@@ -2634,7 +2723,7 @@ static void async_worker_loop() {
         try {
             done = score_batch(ctx_ids, cand_ids, res.scores, &res.ce3,
                                &res.prep_hit, &g_async_gen, task.gen,
-                               &task.beam_paths);
+                               &task.beam_paths, task.handed.get());
         } catch (...) {
             log_msg("ERROR: exception in async score_batch");
         }
@@ -2806,6 +2895,7 @@ static int lua_async_submit(lua_State * L) {
         g_async_task.pm_texts = std::move(pm);
         g_async_task.sent_texts = std::move(sent);
         g_async_task.beam_paths = g_last_beam_paths;
+        g_async_task.handed = g_last_handed;
         g_async_task.enq_at = std::chrono::steady_clock::now();
     }
     g_async_cv.notify_all();
@@ -3561,31 +3651,107 @@ int lua_beam_sentences(lua_State *L) {
     lua_pushnil(L);
     return 1;
   }
-  // Step B：ensure_ctx_kv 需持 g_mutex，beam Run 内部自行加锁——两段顺序
-  // 获取，不嵌套（与源码版 filter sentence-mode 路径同构）。
-  std::vector<uint32_t> beam_ids;
-  std::vector<float> beam_root;
-  if (g_ctx_unified) {
-    std::lock_guard<std::mutex> lk(g_mutex);
-    auto ids = ctx_ids_with_prefix(ctx, "", nullptr);
-    if (!ids.empty() && g_vocab) {
-      int vs = llama_vocab_n_tokens(g_vocab);
-      float m = 0;
-      double lse = 0;
-      const float *cl = ensure_ctx_kv(ids, vs, m, lse);
-      if (cl) {
-        beam_root.assign(cl, cl + vs);
-        beam_ids.assign(ids.begin(), ids.end());
-      }
+  // CE step1 合批（2026-12-05，源码版同构）：可选第 3 参 = 候选文本表
+  //（lua 收集池），C++ 预计划 step1 行（去重首 token、seq_cp worker seq）
+  // 搭 beam 首位置 decode。**默认关（A/B 判负，见源码版注释）**：
+  // RIME_LLM_CE_MERGE=1 才启用。
+  static const bool ce_merge = [] {
+    const char *e = getenv("RIME_LLM_CE_MERGE");
+    return e && e[0] == '1';
+  }();
+  std::vector<std::string> cand_texts;
+  if (ce_merge && lua_istable(L, 3)) {
+    int n = (int)lua_rawlen(L, 3);
+    for (int i = 1; i <= n && i <= 32; i++) {
+      lua_rawgeti(L, 3, i);
+      if (lua_isstring(L, -1))
+        cand_texts.emplace_back(lua_tostring(L, -1));
+      lua_pop(L, 1);
     }
   }
+  // Step B + 预计划 + 合批 Run：同一把 g_mutex 连续覆盖 seq_cp 与 decode
+  //（否则 worker 的评分尾清理可能擦掉刚 cp 的 KV）。
+  std::vector<uint32_t> beam_ids;
+  std::vector<float> beam_root;
   rime_llm_beam::Result r;
   g_last_beam_paths.clear();   // 免费行扩容：beam 未跑/失败不留旧路径
-  bool ok = (!beam_ids.empty())
-      ? rime_llm_beam::Beam::Instance().Run(code, beam_ids, beam_root,
-                                            nullptr, &r)
-      : rime_llm_beam::Beam::Instance().Run(code, ctx, nullptr, &r);
+  g_last_handed.reset();       // 合批：同上
+  bool ok = false;
+  if (g_ctx_unified) {
+    std::vector<llama_token> ce_rows_tok;
+    {
+      std::lock_guard<std::mutex> lk(g_mutex);
+      auto ids = ctx_ids_with_prefix(ctx, "", nullptr);
+      if (!ids.empty() && g_vocab) {
+        int vs = llama_vocab_n_tokens(g_vocab);
+        float m = 0;
+        double lse = 0;
+        const float *cl = ensure_ctx_kv(ids, vs, m, lse);
+        if (cl) {
+          beam_root.assign(cl, cl + vs);
+          beam_ids.assign(ids.begin(), ids.end());
+          // ═══ 预计划：候选文本 → 首 token 去重（cap 16 行 < kSentBaseSeq）═══
+          if (!cand_texts.empty()) {
+            auto *mem = llama_get_memory(g_ctx);
+            for (int s = 1; s <= 16; s++)   // 残留兜底
+              llama_memory_seq_rm(mem, s, 0, -1);
+            for (const auto &t : cand_texts) {
+              if ((int)ce_rows_tok.size() >= 16)
+                break;
+              auto tks = tokenize(t.c_str());
+              if (tks.size() < 2)
+                continue;   // 单 token 候选 CE1 免费，无 step1 行
+              bool dup = false;
+              for (int q = 0; q < (int)ce_rows_tok.size(); q++)
+                if (ce_rows_tok[q] == tks[0]) {
+                  dup = true;
+                  break;
+                }
+              if (!dup)
+                ce_rows_tok.push_back(tks[0]);
+            }
+            for (int s = 0; s < (int)ce_rows_tok.size(); s++)
+              llama_memory_seq_cp(mem, 0, s + 1, 0, -1);
+          }
+        }
+        // 合批 Run（持锁、no-lock 重载；extra 空 = 纯 beam，行为同旧）
+        if (!beam_ids.empty()) {
+          rime_llm_beam::ExtraOut ex;
+          std::vector<rime_llm_beam::ExtraRow> xrows;
+          xrows.reserve(ce_rows_tok.size());
+          for (int s = 0; s < (int)ce_rows_tok.size(); s++)
+            xrows.push_back({s + 1, ce_rows_tok[s], (int)ids.size()});
+          ok = rime_llm_beam::Beam::Instance().Run(
+              code, beam_ids, beam_root, nullptr, &r,
+              xrows.empty() ? nullptr : &xrows,
+              xrows.empty() ? nullptr : &ex);
+          if (ok && ex.decoded) {
+            g_last_handed = std::make_shared<HandedStep1>();
+            g_last_handed->valid = true;
+            g_last_handed->ctx_len = (int)ids.size();
+            g_last_handed->ctx_ids.assign(ids.begin(), ids.end());
+            g_last_handed->toks = ce_rows_tok;
+            g_last_handed->rmax = std::move(ex.rmax);
+            g_last_handed->rlse = std::move(ex.rlse);
+            g_last_handed->logits = std::move(ex.logits);
+            g_last_handed->n_seq = (int)ce_rows_tok.size();
+          } else if (!ce_rows_tok.empty()) {
+            // 未合批成功：清残留（下次 beam_sentences 预计划 seq_rm 兜底）
+            auto *mem2 = llama_get_memory(g_ctx);
+            for (int s = 1; s <= (int)ce_rows_tok.size(); s++)
+              llama_memory_seq_rm(mem2, s, 0, -1);
+          }
+        }
+      }
+    }
+    if (beam_ids.empty()) {
+      ok = rime_llm_beam::Beam::Instance().Run(code, ctx, nullptr, &r);
+    }
+  } else {
+    ok = rime_llm_beam::Beam::Instance().Run(code, ctx, nullptr, &r);
+  }
   if (!ok || !r.ok) {
+    g_last_handed.reset();
     lua_pushnil(L);
     return 1;
   }

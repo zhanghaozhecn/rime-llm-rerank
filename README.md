@@ -43,6 +43,23 @@
 >   缺失 → 整键跳过 LLM、候选退回引擎原序（真机 `weishenru` 报障）。
 > - 配置键：两版都写 `ce_cands`；`max_tokens` 已退出两版 GUI。
 
+> **2026-12-05/06 CPU 优化轮（插件版移植）**：
+> - **beam+CE step1 合批已移植（默认关）**：`llm.beam_sentences(code, ctx,
+>   cand_texts)` 新增可选第 3 参（lua 收集池文本）——C++ 预计划评分窗
+>   step1 行（去重首 token、seq_cp worker seq、cap 16）搭 beam 首位置
+>   decode，抓取 (max,lse,logits) 经 `g_last_handed` → AsyncTask 交
+>   worker；score_batch Step2 对命中行零 decode、缺行补 decode 兜底、
+>   ctx 防御比对（不匹配整组弃用）。**A/B 判负默认关**：免费行扩容后
+>   CE decode 行已近零（r2=0-4、多数键 r2=0 全 beam-hit、r3=0），合批
+>   净增 +3ms/键——`RIME_LLM_CE_MERGE=1` 才启用（源码版同款开关，结论
+>   与 PHASE 数据见源码仓 `memory/ce-merge-20261205.md`）。
+> - 插件 dll 构建于非 VNNI llama.cpp 镜像（VNNI 已放弃，结论存档见源
+>   码仓 memory；发版构建无按 CPU 定制问题）。验证：smoke_beam_filter
+>   13/13（无回归）+ smoke_beam.lua 补第 3 参（合批路径冒烟，句子质量
+>   不变）。**构建注意**：`cmake --build build --config Release --target
+>   rime_llm`——不带 `--target` 会碰 `rime_llm_cuda` 残留目标（GPU 版
+>   退役后未清，LNK1181）。
+
 ## 快速开始（以朙月拼音为例，约 5 分钟）
 
 > 目标：让 **朙月拼音 `luna_pinyin`**（Rime 自带默认方案）用上 LLM 候选重排。换别的方案同理：第 5 步的「编码匹配」按该方案的码长改。

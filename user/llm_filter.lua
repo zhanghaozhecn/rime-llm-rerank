@@ -2772,7 +2772,15 @@ return function(translation, env)
         -- 进程内至多一次；luna 类无调词典判据不过 → 保持/还原，零扰动）。
         dict_lex_apply(cfg)
         local ctor = _G.Candidate
-        local okb, br = pcall(llm.beam_sentences, code, context)
+        -- CE step1 合批（2026-12-05，源码版同构）：收集池文本交 C++ 预计划
+        --（C++ 侧 tokenize + 首token去重 + seq_cp，搭 beam 首位置 decode）。
+        local cand_txts = {}
+        for _, cc in ipairs(all) do
+            if cc.text and cc.text ~= "" then
+                cand_txts[#cand_txts + 1] = cc.text
+            end
+        end
+        local okb, br = pcall(llm.beam_sentences, code, context, cand_txts)
         if okb and type(br) == "table" and br.sentences and br.sentences[1]
                 and ctor then
             beam_ok = true
