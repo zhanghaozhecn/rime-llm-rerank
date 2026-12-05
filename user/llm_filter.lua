@@ -2637,10 +2637,21 @@ return function(translation, env)
     -- 逐个取候选）。闸门命中的码只收 16 条（反正不重排）。
     local kmax = gate_skip and 16 or 64
     local collect_start = os.clock()
+    -- 垃圾候选文本守卫（2026-12-05，源码版同款）：字面 "<unk>"（SPM unk
+    -- 词面）与 U+FFFD 替换符永不是合法候选——占评分窗免费席、显脏菜单。
+    -- iter 自带游标前进，直接跳过即可。
+    local function cand_text_garbage(t)
+        if not t or t == "" then return false end
+        if t:find("<unk>", 1, true) then return true end
+        if t:find("\xEF\xBF\xBD") then return true end
+        return false
+    end
     for cand in translation:iter() do
-        table.insert(all, cand)
-        if #all >= kmax then break end
-        if (os.clock() - collect_start) > 0.03 then break end
+        if not cand_text_garbage(cand.text) then
+            table.insert(all, cand)
+            if #all >= kmax then break end
+            if (os.clock() - collect_start) > 0.03 then break end
+        end
     end
     local ctx_text, ctx_src = "", "rime"
     if _G.llm_context_get then
@@ -3146,6 +3157,27 @@ return function(translation, env)
                 free = ((utf8.len(t) or #t) <= 1)
             end
             if free then win_sel[t] = true end
+        end
+    end
+    -- 引擎序保底（2026-12-05 层1 衰减实证后加，源码版同款）：引擎首位非
+    -- sentence/completion 候选必进评分窗。层1 eff 400s 时间常数 35 分钟衰到
+    -- ≈0（真机实测 我 eff1.9@11:51 → ≈0@16:12），s1 序会让新提交的错词把
+    -- 久未打的高频词挤出前 N——免费通道只救 1-token 候选，多 token 首选
+    -- 仍会沉尾。排序交给 CE（保底只保证 CE 看得到它）。
+    do
+        local top0 = engine_top and engine_top[1]
+        if top0 and top0 ~= "" then
+            for _, e in ipairs(pool) do
+                local t = e.c.text
+                if t == top0 then
+                    local ty = e.c.type
+                    if ty ~= "sentence" and ty ~= "completion"
+                        and not win_sel[t] then
+                        win_sel[t] = true
+                    end
+                    break
+                end
+            end
         end
     end
     for _, e in ipairs(pool) do

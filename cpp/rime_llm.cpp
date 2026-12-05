@@ -1363,7 +1363,22 @@ static std::string token_seg_display(const std::vector<llama_token> & ids) {
     char buf[256];
     int remain = 0;  // 当前字符还差的续字节数（0 = 处于字符边界）
     for (auto id : ids) {
+        // 特殊词面守卫（2026-12-05 真机 <unk> 词列根因，源码版同款）：unk/
+        // 控制/自定义 token 的 piece = 词面名（字面 "<unk>" 等，special=true
+        // 原样拷 token_text），不是候选文本的还原——生僻字/扩展区字不在
+        // Chime 词表 → tokenize 记 unk id → 词列显示 <unk> 而真菜单显示
+        // 真字。任何一枚出现 → 整段段显作废（返回空串 → 查看器回落显示
+        // 原词）。
+        if (g_vocab && (llama_vocab_get_attr(g_vocab, id) &
+                        (LLAMA_TOKEN_ATTR_UNKNOWN | LLAMA_TOKEN_ATTR_CONTROL |
+                         LLAMA_TOKEN_ATTR_USER_DEFINED)))
+            return std::string();
         int n = llama_token_to_piece(g_vocab, id, buf, sizeof(buf), 0, true);
+        // 词面名直查（2026-12-05 真机复验补，源码版同款）：Chime GGUF 的
+        // unk（id 1）属性位没标（UNKNOWN/CONTROL 都不在 → attr 守卫漏过），
+        // token_to_piece 照样吐字面 "<unk>"——按词面直查兜底。
+        if (n >= 5 && memcmp(buf, "<unk>", 5) == 0)
+            return std::string();
         for (int k = 0; k < n; k++) {
             unsigned char b = (unsigned char)buf[k];
             cur += (char)b;
