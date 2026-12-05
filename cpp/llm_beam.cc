@@ -27,6 +27,31 @@ namespace rime_llm_beam {
 namespace {
 
 constexpr float kLogZ = 12.521881f;
+
+// 免费行扩容（2026-12-05）：行归一化 + 每步绝对 CE 导出开关。kLogZ 常数
+// 只用于 beam 搜索排序（官方 snlm 校准值）；导出给 score_batch 的 CE 必须与
+// ce_target 同式（动态行 lse），否则词候选 CE 尺度错、融合序被污染。
+// A/B：RIME_LLM_BEAM_ROWS=0 关（行归一化扫描 ~40µs/行随开关省掉）。
+static const bool kBeamRows = [] {
+  const char *e = getenv("RIME_LLM_BEAM_ROWS");
+  return !(e && e[0] == '0');
+}();
+
+// 行 (max, logΣexp)——与 ensure_ctx_kv 的归一化量同口径（相对最大值）。
+// 截尾：exp(−16) ≈ 1e-7，对 lse 影响可忽略；截掉后 exp 调用只剩头部几百
+// 个 token，整行两遍扫描 ~40µs。
+static void beam_row_norm(const float *lg, int n, float *m_out,
+                          double *lse_out) {
+  float m = lg[0];
+  for (int t = 1; t < n; t++) m = (std::max)(m, lg[t]);
+  double acc = 0.0;
+  for (int t = 0; t < n; t++) {
+    const double d = (double)lg[t] - (double)m;
+    if (d > -16.0) acc += std::exp(d);
+  }
+  *m_out = m;
+  *lse_out = std::log(acc);
+}
 constexpr int kMaxDepth = 5;    // token 读音音节数上限（词表实际最大 4）
 constexpr int kMaxSurfSpan = 6; // 贪心分词单 token 最大字数
 // beam 逐候选 seq 上限 = llama LLAMA_MAX_SEQ（硬上限 256，不能调大）。
@@ -55,6 +80,9 @@ struct Hyp {
   std::vector<uint32_t> tseq;   // 句内 token id（不含 prefix）
   std::vector<int> pend;        // 每个 token 结束的 code 偏移
   std::vector<float> pdelta;    // 每步「首选边 − 最优异边」log 概率差
+  // 免费行扩容（2026-12-05）：每步**绝对 CE**（ce_target 同式：动态行
+  // lse 折算；kLogZ 常数只用于 beam 搜索排序，不能当 CE 导出）。
+  std::vector<double> slp;
   int parent_seq = 0;
   uint32_t pending = 0;
   int ntok = 0;                 // 含 prefix 的总 token 数
@@ -74,6 +102,7 @@ struct CacheHyp {
   std::vector<uint32_t> tseq;
   std::vector<int> pend;
   std::vector<float> pdelta;
+  std::vector<double> slp;   // 与 Hyp.slp 同口径（增量快照跨键携带）
   int parent_seq = 0;
   uint32_t pending = 0;
   int ntok = 0;
@@ -946,6 +975,7 @@ bool Beam::RunLocked(const std::string &code,
           h.tseq = ch.tseq;
           h.pend = ch.pend;
           h.pdelta = ch.pdelta;
+          h.slp = ch.slp;
           h.parent_seq = ch.parent_seq;
           h.pending = ch.pending;
           h.ntok = ch.ntok;
@@ -992,6 +1022,10 @@ bool Beam::RunLocked(const std::string &code,
     word_cands.push_back({s.tok_text[(size_t)e.tid], wstart, e.end, alpha, 0.0});
   };
   if (!rl.empty() && !edges[0].empty()) {
+    // 根行归一化（免费行扩容）：根假设每步的绝对 CE 用动态行 lse 折算
+    float rm0 = 0.0f;
+    double rlse0 = 0.0;
+    if (kBeamRows) beam_row_norm(rl.data(), (int)rl.size(), &rm0, &rlse0);
     float best = -INFINITY;
     for (const auto &e : edges[0]) {
       if (!can[(size_t)e.end] || e.end < start_pos) continue;
@@ -1028,6 +1062,9 @@ bool Beam::RunLocked(const std::string &code,
       h.tseq.push_back(e.tid);
       h.pend.push_back(e.end);
       h.pdelta.push_back(delta);
+      if (kBeamRows)
+        h.slp.push_back(
+            -(((double)rl[(size_t)e.tid] - (double)rm0) - rlse0));
       // 根假设的 KV 父：ext_prefix（Step B）= 共享池 seq 0（filter ctx，
       // KV 已就绪）；legacy = 本分区 prefix seq kSeqBase（上方自 decode）。
       h.parent_seq = ext_prefix ? 0 : kSeqBase;
@@ -1078,6 +1115,7 @@ bool Beam::RunLocked(const std::string &code,
           ex.tseq = h.tseq;
           ex.pend = h.pend;
           ex.pdelta = h.pdelta;
+          ex.slp = h.slp;
           ex.ntok = h.ntok;
           ex.chan = h.chan;
           ex.best_path_total = h.best_path_total;
@@ -1098,6 +1136,7 @@ bool Beam::RunLocked(const std::string &code,
         ch.tseq = p.tseq;
         ch.pend = p.pend;
         ch.pdelta = p.pdelta;
+        ch.slp = p.slp;
         ch.parent_seq = p.parent_seq;
         ch.pending = p.pending;
         ch.ntok = p.ntok;
@@ -1349,6 +1388,32 @@ bool Beam::RunLocked(const std::string &code,
         out->sentences.push_back(std::move(sent));
       }
       out->n_tokens = (int)top.tseq.size();
+      // 免费行扩容（2026-12-05）：导出终态活性假设（token 路径 + 每步绝对
+      // CE）——词候选 token 序列为某条路径前缀时，score_batch 零 decode 取
+      // CE。与 sentences 同一批假设（total 降序）；cap 32。
+      out->paths.clear();
+      if (kBeamRows) {
+        std::unordered_set<std::string> pseen;
+        const int pn = (std::min)((int)active.size(), 32);
+        for (int i = 0; i < pn; i++) {
+          const auto &h = active[(size_t)i];
+          if ((int)h.slp.size() != (int)h.tseq.size() || h.tseq.empty())
+            continue;  // 快照不含 slp 的旧档/异常：跳过
+          std::string key;
+          key.reserve(h.tseq.size() * 5);
+          for (auto t : h.tseq) {
+            char b[12];
+            snprintf(b, sizeof(b), "%x,", (unsigned)t);
+            key += b;
+          }
+          if (!pseen.insert(key).second) continue;
+          Result::PathRow pr;
+          pr.tids.reserve(h.tseq.size());
+          for (auto t : h.tseq) pr.tids.push_back((int)t);
+          pr.ces.assign(h.slp.begin(), h.slp.end());
+          out->paths.push_back(std::move(pr));
+        }
+      }
       out->words.clear();
       if (s.sent_words > 0 && !word_cands.empty()) {
         // OOV 池（2026-12-04 晚，多 piece）：① 按 (text,start,end) logaddexp
@@ -1482,6 +1547,10 @@ bool Beam::RunLocked(const std::string &code,
     for (int i = 0; i < m; i++) {
       const float *lg = logits_of(i);
       if (!lg) continue;
+      // 行归一化（免费行扩容）：该假设本步 decode 行的动态 lse
+      float rm1 = 0.0f;
+      double rlse1 = 0.0;
+      if (kBeamRows) beam_row_norm(lg, s.n_vocab, &rm1, &rlse1);
       const auto &es = edges[(size_t)pos];
       float best_delta = -INFINITY;
       float best_lm = -INFINITY;
@@ -1518,6 +1587,11 @@ bool Beam::RunLocked(const std::string &code,
         h.pend.push_back(e.end);
         h.pdelta = active[(size_t)i].pdelta;
         h.pdelta.push_back(delta);
+        if (kBeamRows) {
+          h.slp = active[(size_t)i].slp;
+          h.slp.push_back(
+              -(((double)lg[e.tid] - (double)rm1) - rlse1));
+        }
         h.parent_seq = seq[(size_t)i];
         h.pending = e.tid;
         h.ntok = active[(size_t)i].ntok + 1;

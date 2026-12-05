@@ -286,7 +286,9 @@ local cfg = {
     -- 2026-12-03：CE 口径改「层1 序前 N 个候选算完整 CE1-4 + 尾长项」，
     -- 再补上所有 CE 免费候选（1 token 或所需前缀行已算）。旧键
     -- ce_budget / max_candidates 只兼容读取、不再映射语义。
-    ce_cands         = 10,
+    -- ce_cands 默认随模式（2026-12-05 用户定案：整句 6 / 字词 10，缺键
+    -- 时按模式取默认，显式配置照用，内部硬上限 16）→ 此处不写死。
+    ce_cands         = nil,
     cpu_cores        = nil,  -- nil = 不设置，走 C++ 默认（固定 4，bench_threads 实测后可配）
     debug_fusion     = false, -- true = 逐候选融合明细写 rime_llm_debug.txt (诊断用)
     sentence_mode    = false, -- 整句模式：等长词+子词统一进评分窗、显示统一
@@ -538,7 +540,8 @@ function _G.llm_write_h(schema, model)
     local line = table.concat({
         "H", id, rec_stamp(), "plugin", rec_esc(schema or "unknown"),
         rec_esc(rec_base(model)), rec_esc(cfg.code_pattern or ""),
-        tostring(cfg.ce_cands or 10), tostring(cfg.max_tokens or 10),
+        tostring(cfg.ce_cands or (cfg.sentence_mode and 6 or 10)),
+        tostring(cfg.max_tokens or 10),
         cfg.sentence_mode and "1" or "0", "14.00", "400"
     }, "\t")
     _G.llm_corpus_write(line)
@@ -593,6 +596,16 @@ local function is_valid_llm_score(v)
     return is_finite_number(v) and v > -1e9
 end
 
+-- 评分快照可用性（2026-12-05 半残窗守卫，与源码版同构）：全哨兵 = 模型
+-- 加载交接期评分失败 → 视同无快照（透传），不进缓存。
+local function scores_usable(scores)
+    if type(scores) ~= "table" then return false end
+    for _, v in pairs(scores) do
+        if is_valid_llm_score(v) then return true end
+    end
+    return false
+end
+
 -- 挂账回填（2026-11-22 异步基建）：整句模式异步评分结果收割时补写语料。
 -- final 序 = 窗内候选按融合分重排（文本域现算：eff/uni/CE 偏置 为微秒级
 -- 内存查询；账本 tick 与提交时刻的漂移 ≤1 词提交，v1 接受——回填只写
@@ -637,6 +650,15 @@ local function write_pending_result(pend, snap)
     local final = {}
     for i, e in ipairs(arr) do final[i] = e.t end
     if pend.wid then
+        if not min_valid then
+            -- 半残窗守卫（2026-12-05，与源码版同构）：全哨兵 = 模型加载
+            -- 交接期评分失败——融合会退化层1序，W 记 ok 污染评测口径；
+            -- 整窗 skip 透传。
+            _G.llm_write_w(pend.wid, pend.ctx_src, pend.code, pend.context,
+                           pend.engine_top, pend.l1win, {}, pend.tick,
+                           "skip", "score_failed", false, "")
+            return
+        end
         _G.llm_write_w(pend.wid, pend.ctx_src, pend.code, pend.context,
                        pend.engine_top, pend.l1win, final, pend.tick,
                        "ok", "", snap.prep and true or false,
@@ -689,7 +711,7 @@ function _G.llm_async_harvest()
     if not (llm and llm.async_poll) then return end
     local okp, old = pcall(function() return llm.async_poll() end)
     if okp and type(old) == "table" and old.fp and old.scores then
-        res_cache[old.fp] = old
+        if scores_usable(old.scores) then res_cache[old.fp] = old end
         local pend = pending[old.fp]
         if pend then
             write_pending_result(pend, old)
@@ -971,10 +993,12 @@ end
 -- OOV 注入（2026-12-04，仅整句模式）：beam 词边界候选（Chime 词级 piece，
 -- 单 piece = 1 token）中挑引擎没有的 (text,span) 注入候选列表——词典缺词
 -- 的低频词也能上候选。守卫 = beam 侧 share（路径质量占比）+ 文本健康 +
--- (text,span)/文本去重；宁缺毋滥，注入 ≤ RIME_LLM_OOV_MAX。A/B：
--- RIME_LLM_OOV=0 关；RIME_LLM_OOV_MAX / _MIN_SHARE / _MAX_COV 同源码版。
+-- (text,span)/文本去重；宁缺毋滥，注入 ≤ RIME_LLM_OOV_MAX。
+-- **默认关（2026-12-05 用户定案）**：OOV 更适合自带分词的字词模式——待办 =
+-- 造词规则仿 rime encoder + 字词模式短 beam（重做后另开）；A/B 实验
+-- RIME_LLM_OOV=1 强制开；RIME_LLM_OOV_MAX / _MIN_SHARE / _MAX_COV 同源码版。
 local OOV = {
-    on        = not (os.getenv("RIME_LLM_OOV") == "0"),
+    on        = (os.getenv("RIME_LLM_OOV") == "1"),
     max       = tonumber(os.getenv("RIME_LLM_OOV_MAX") or "") or 3,
     min_share = tonumber(os.getenv("RIME_LLM_OOV_MIN_SHARE") or "") or 0.02,
     max_cov   = tonumber(os.getenv("RIME_LLM_OOV_MAX_COV") or "") or 12,
@@ -3098,7 +3122,10 @@ return function(translation, env)
     --   * 多 token → 所需前缀行（长度 1..min(3,ntok−1)）全部落在前 N 候选
     --     已 decode 的行集合里；
     --   免费候选同样进窗参与 CE/融合/排序，不多 decode 一行。与源码版同构。
-    local ncands = cfg.ce_cands or 10
+    -- ce_cands 语义（2026-12-05 深夜用户定案）：默认随模式（整句 6 /
+    -- 字词 10，方案缺键时取默认）；显式配置照用；内部硬限制 [1,16]，
+    -- 不写死 6 或 10 在代码里（与源码版/GUI 同构）。
+    local ncands = cfg.ce_cands or (cfg.sentence_mode and 6 or 10)
     if ncands < 1 then ncands = 1 elseif ncands > 16 then ncands = 16 end
     local pool = {}
     for _, e in ipairs(layer1) do
@@ -3274,7 +3301,7 @@ return function(translation, env)
         for _, t in ipairs(cands) do submit[#submit + 1] = t end
         local fp = make_fp(context, submit, nil, prefix_text)
         snap = res_cache[fp]
-        if snap and not snap.scores then snap = nil end
+        if snap and not scores_usable(snap.scores) then snap = nil end
         if not snap and llm.async_submit then
             -- 评测立即开跑（两模式都不走去抖）：短预算等待后再决定
             -- 是否挂账——整句模式此前"投递即走"，当前键只能显示层1 序，

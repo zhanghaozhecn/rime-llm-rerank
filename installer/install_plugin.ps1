@@ -357,8 +357,10 @@ $PARAM_DEFAULTS = [ordered]@{
   enabled = $false
   code_pattern = '.{4}'   # 仅 4 码；4 码以上 .{4,} / 3-4 码 .{3,4} / 指定字母 [abcde]{4}
   ce_cands = 10; cpu_cores = 4
-  # ↑ 2026-12-03：CE 口径 CE1-4 + 尾长项；准入 = 层1 前 ce_cands（默认 10，
-  #   硬上限 16）+ 所有 CE 免费候选。max_tokens（上文 token 上限）退出配置面。
+  # ↑ 2026-12-03：CE 口径 CE1-4 + 尾长项；准入 = 层1 前 ce_cands + 所有 CE
+  #   免费候选。max_tokens（上文 token 上限）退出配置面。
+  #   ce_cands 默认随模式（2026-12-05 用户定案：整句 6 / 字词 10，缺键时按
+  #   模式回填，显式配置照用），内部硬上限 16；免费候选不计数。
   sentence_mode = $false; debug_fusion = $false
   # 2026-12-03 用户定案：整句模式只保留 LLM beam 一种，ngram 两档退役。
   # 两键保留在读取/写回面（旧方案兼容），落盘恒 false。
@@ -1187,7 +1189,7 @@ function Run-InstallerGui {
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
   $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n整句模式开启时本项固定为 .{2,}（输入框锁定）。"
-  $tipMaxCand = "评分候选数 ce_cands（默认 10，硬上限 16）：层1 词频序前 N 个候选`n计算完整 CE1-4（+ 尾长项）；这 N 个之外，所有 CE 免费候选`n（1 token 或所需前缀行已算）也进窗参与融合排序。"
+  $tipMaxCand = "评分候选数 ce_cands（默认随模式：整句 6 / 字词 10，硬上限 16；`n免费候选不计数）：层1 词频序前 N 个候选计算完整 CE1-4`n（+ 尾长项）；这 N 个之外，所有 CE 免费候选（1 token 或所需`n前缀行已算）也进窗参与融合排序。"
   $tipCores = "推理用的 CPU 线程数（默认 4）。不要超过本机物理核；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
   $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 标准测试 10 个 4-token 候选（CE2+CE3+CE4）的候选段延迟，预填充不计；`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n开启后编码匹配固定为 .{2,}（2 码起参与重排，输入框锁定）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
@@ -1402,6 +1404,22 @@ function Run-InstallerGui {
   $txtMaxCand = Add-Ctl "TextBox" "" $g3 (14 + $lwP + 10) ($rowY - 3) 64 22
   $script:tip.SetToolTip($txtMaxCand, $tipMaxCand)
   Add-Help $g3 $tipMaxCand (Help-X $g3) ($rowY - 1) | Out-Null
+  # 计算候选数默认随模式（2026-12-05：整句 6 / 字词 10）——当前值等于另
+  # 一模式的默认（或空/非法）时自动切换，不覆盖用户显式配置
+  $rbWord.Add_CheckedChanged({
+    if ($rbWord.Checked) {
+      $n = 0
+      if (-not [int]::TryParse($txtMaxCand.Text.Trim(), [ref]$n) -or
+          $n -eq 6 -or $n -eq 0) { $txtMaxCand.Text = "10" }
+    }
+  })
+  $rbSent.Add_CheckedChanged({
+    if ($rbSent.Checked) {
+      $n = 0
+      if (-not [int]::TryParse($txtMaxCand.Text.Trim(), [ref]$n) -or
+          $n -eq 10 -or $n -eq 0) { $txtMaxCand.Text = "6" }
+    }
+  })
   $rowY += 32
   [void](Add-Ctl "Label" "CPU 线程数:" $g3 14 $rowY ($lwP + 4) 20)
   $txtCores = Add-Ctl "TextBox" "" $g3 (14 + $lwP + 10) ($rowY - 3) 64 22
@@ -1467,6 +1485,8 @@ function Run-InstallerGui {
   $rbWord.Checked = ($dm -eq 0)
   $rbSent.Checked = ($dm -eq 1)
   $script:modeSuppress = $false
+  # 计算候选数初始默认随模式（2026-12-05：整句 6 / 字词 10）
+  $paramEdits["ce_cands"].Text = if ($dm -eq 1) { "6" } else { "10" }
 
   # ── 模型路径下拉扫描 + 模型状态（与源码版同款：只扫用户文件夹与
   #    %USERPROFILE%\gguf_models，避免遍历整盘）──
@@ -1609,6 +1629,11 @@ function Run-InstallerGui {
     if ($sec -and (-not $sec.ContainsKey("sentence_mode")) -and
         $sec.ContainsKey("two_code_sentence")) {
       $v.sentence_mode = ($sec["two_code_sentence"] -ieq "true")
+    }
+    # 计算候选数默认随模式（2026-12-05 用户定案：整句 6 / 字词 10）——
+    # 仅方案缺 ce_cands 键时按模式回填（显式配置照用）
+    if (-not ($sec -and $sec.ContainsKey("ce_cands"))) {
+      $v.ce_cands = if ($v.sentence_mode) { 6 } else { 10 }
     }
     foreach ($k in $PARAM_INT_KEYS) { $paramEdits[$k].Text = [string]$v[$k] }
     foreach ($k in $PARAM_STR_KEYS) { $paramEdits[$k].Text = [string]$v[$k] }
@@ -1851,6 +1876,9 @@ function Run-InstallerGui {
       }
       $p[$k] = $n
     }
+    # 计算候选数内部硬限制 [1,16]（2026-12-05；默认随模式，显式值照用）
+    if ($p["ce_cands"] -lt 1) { $p["ce_cands"] = 1 }
+    if ($p["ce_cands"] -gt 16) { $p["ce_cands"] = 16 }
     foreach ($k in $PARAM_DBL_KEYS) {
       $d = 0.0
       if (-not (Convert-ParamDouble $paramEdits[$k].Text.Trim() ([ref]$d))) {

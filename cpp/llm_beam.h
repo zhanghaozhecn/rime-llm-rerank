@@ -68,6 +68,16 @@ struct Result {
   double pfull = 0.0;                // 整句置信 p_末（调试 GUI B 行，2026-12-04）
   std::vector<WordCand> words;       // 词边界候选（share 降序、(text,start,end)
                                      // logaddexp 合并、每 span ≤4、cap 16）
+  // 免费行扩容（2026-12-05）：终态活性假设导出——词候选 token 序列为某条
+  // 路径**前缀**时，score_batch 直接取 ces[k] 当 CE 分量（与 ce_target 同
+  // 式：动态行 lse 折算的绝对 CE），该候选不进 decode 行计划。beam 与
+  // score_batch 的 ubatch 形状不同 → 数值有低位的浮点差（同 KV 内容），
+  // 融合序不受影响。
+  struct PathRow {
+    std::vector<int> tids;
+    std::vector<double> ces;
+  };
+  std::vector<PathRow> paths;
   double ms = 0.0;
 };
 

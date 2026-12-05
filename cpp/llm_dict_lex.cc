@@ -149,6 +149,8 @@ struct DictData {
   std::unordered_map<std::string, std::vector<DictReading>> chars, words;
   bool alpha_codes = false;      // 码形以字母段（连写兼容）为主
   double toned_frac = 0.0;       // 带调数字尾码占比（带调方案判据）
+  // 跨文件累计（import_tables 分卷合并后重算联合占比；parse_dict 逐文件累加）
+  size_t total_codes = 0, alpha_cnt = 0, toned_cnt = 0;
 };
 
 void sort_dedupe(std::vector<DictReading> *v) {
@@ -176,7 +178,58 @@ bool parse_dict(const std::string &path, DictData *d) {
   if (marker == std::string::npos) return false;
   size_t cur = marker + (data.compare(marker, 6, "\n...\r\n") == 0 ? 6 : 5);
 
-  size_t total_codes = 0, alpha_cnt = 0, toned_cnt = 0;
+  // 头部 columns: 列表（2026-12-05）：[- text, - code, - weight] 重排字段
+  // 语义。两列词典（雾凇 tencent 卷 = columns: [text, weight]，编译期自动
+  // 注音）没有码列——码缺失行整行跳过（权重串当码会污染占比与读音桶）。
+  int idx_text = 0, idx_code = 1, idx_weight = 2;
+  bool has_code_col = true;  // 头部未声明 columns = 默认三列（text/code/weight）
+  {
+    bool in_cols = false;
+    bool cols_declared = false;
+    int ci = 0;
+    size_t h = pos;
+    while (h < (size_t)marker) {
+      size_t eol = data.find('\n', h);
+      if (eol == std::string::npos || eol > (size_t)marker) eol = marker;
+      std::string hl = data.substr(h, eol - h);
+      h = eol + 1;
+      if (!hl.empty() && hl.back() == '\r') hl.pop_back();
+      size_t b = hl.find_first_not_of(" \t");
+      if (b == std::string::npos) continue;
+      size_t e = hl.find_last_not_of(" \t");
+      std::string t = hl.substr(b, e - b + 1);
+      if (!in_cols) {
+        if (t.compare(0, 8, "columns:") == 0) {
+          in_cols = true;
+          ci = 0;
+          cols_declared = true;
+          has_code_col = false;  // 声明了 columns：默认无码列，见到 code 才有
+        }
+        continue;
+      }
+      if (!t.empty() && t[0] == '-') {
+        std::string name = t.substr(1);
+        size_t hc = name.find('#');
+        if (hc != std::string::npos) name = name.substr(0, hc);
+        size_t b2 = name.find_first_not_of(" \t");
+        if (b2 != std::string::npos) {
+          size_t e2 = name.find_last_not_of(" \t\r");
+          std::string nm = name.substr(b2, e2 - b2 + 1);
+          if (nm == "text")
+            idx_text = ci;
+          else if (nm == "code") {
+            idx_code = ci;
+            has_code_col = true;
+          } else if (nm == "weight")
+            idx_weight = ci;
+          ci++;
+        }
+      } else {
+        in_cols = false;
+      }
+    }
+  }
+
   std::string line;
   while (cur < data.size()) {
     size_t eol = data.find('\n', cur);
@@ -185,25 +238,37 @@ bool parse_dict(const std::string &path, DictData *d) {
     cur = eol + 1;
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.empty() || line[0] == '#') continue;
-    size_t t1 = line.find('\t');
-    if (t1 == std::string::npos) continue;
-    size_t t2 = line.find('\t', t1 + 1);
-    std::string text = line.substr(0, t1);
-    std::string code =
-        t2 == std::string::npos ? line.substr(t1 + 1)
-                                : line.substr(t1 + 1, t2 - t1 - 1);
+    if (!has_code_col) continue;  // 两列自动注音卷：无码可用，整卷不参与推导
+    // 按 columns 语义取字段（默认 text/code/weight）
+    std::string fields[4];
+    int nf = 0;
+    {
+      size_t s2 = 0;
+      while (nf < 4) {
+        size_t tb = line.find('\t', s2);
+        if (tb == std::string::npos) {
+          fields[nf++] = line.substr(s2);
+          break;
+        }
+        fields[nf++] = line.substr(s2, tb - s2);
+        s2 = tb + 1;
+      }
+    }
+    if (nf <= idx_code) continue;  // 无码列（tencent 类自动注音卷）→ 跳过
+    std::string text = idx_text < nf ? fields[idx_text] : "";
+    std::string code = fields[idx_code];
     double weight = 1.0;
-    if (t2 != std::string::npos) {
-      std::string w = line.substr(t2 + 1);
+    if (nf > idx_weight && !fields[idx_weight].empty()) {
+      std::string w = fields[idx_weight];
       if (!w.empty() && w.back() == '%') w.pop_back();  // terra: 「97%」
       weight = atof(w.c_str());
       if (weight <= 0) weight = 1.0;
     }
     if (text.empty() || code.empty()) continue;
 
-    total_codes++;
-    if (alpha_code(code)) alpha_cnt++;
-    if (toned_code(code)) toned_cnt++;
+    d->total_codes++;
+    if (alpha_code(code)) d->alpha_cnt++;
+    if (toned_code(code)) d->toned_cnt++;
 
     DictReading rd;
     rd.code = code;
@@ -216,10 +281,73 @@ bool parse_dict(const std::string &path, DictData *d) {
   }
   for (auto &kv : d->chars) sort_dedupe(&kv.second);
   for (auto &kv : d->words) sort_dedupe(&kv.second);
-  d->alpha_codes = total_codes > 0 && alpha_cnt * 10 >= total_codes * 9;
-  d->toned_frac =
-      total_codes > 0 ? (double)toned_cnt / (double)total_codes : 0.0;
-  return !d->chars.empty() || !d->words.empty();
+  d->alpha_codes =
+      d->total_codes > 0 && d->alpha_cnt * 10 >= d->total_codes * 9;
+  d->toned_frac = d->total_codes > 0
+                      ? (double)d->toned_cnt / (double)d->total_codes
+                      : 0.0;
+  // 桶空与否不在本函数判（tencent 类两列卷合法为空；汇总判空在 Derive
+  // 的 imports 合并之后统一做）
+  return true;
+}
+
+// 主词典 YAML 头部的 import_tables 分卷列表（雾凇 rime_ice.dict.yaml 形态：
+// 头部 config 区「import_tables:」下「  - cn_dicts/8105」逐行；# 注释行
+// 跳过；其它顶层键 = 列表结束。「...」行 = 头部区结束）。
+std::vector<std::string> header_imports(const std::string &data) {
+  std::vector<std::string> out;
+  bool in_list = false;
+  size_t cur = 0;
+  if (data.compare(0, 3, "\xEF\xBB\xBF") == 0) cur = 3;
+  while (cur < data.size()) {
+    size_t eol = data.find('\n', cur);
+    if (eol == std::string::npos) eol = data.size();
+    std::string line;
+    line.assign(data, cur, eol - cur);
+    cur = eol + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line == "...") break;
+    size_t b = line.find_first_not_of(" \t");
+    if (b == std::string::npos) continue;
+    size_t e = line.find_last_not_of(" \t");
+    std::string t = line.substr(b, e - b + 1);
+    if (!t.empty() && t[0] == '#') continue;
+    if (!in_list) {
+      if (t.compare(0, 14, "import_tables:") == 0) in_list = true;
+      continue;
+    }
+    if (!t.empty() && t[0] == '-') {
+      std::string name = t.substr(1);
+      // 行内注释剥离（雾凇：「  - cn_dicts/8105     # 字表」）
+      size_t hc = name.find('#');
+      if (hc != std::string::npos) name = name.substr(0, hc);
+      size_t b2 = name.find_first_not_of(" \t");
+      if (b2 == std::string::npos) continue;
+      size_t e2 = name.find_last_not_of(" \t\r");
+      name = name.substr(b2, e2 - b2 + 1);
+      if (!name.empty()) out.push_back(name);
+    } else {
+      in_list = false;
+    }
+  }
+  return out;
+}
+
+// 分卷 DictData 合并：桶追加 + 重排序去重，计数累计（联合占比由调用方重算）。
+void merge_dict_data(DictData *dst, DictData *src) {
+  for (auto &kv : src->chars) {
+    auto &v = dst->chars[kv.first];
+    v.insert(v.end(), kv.second.begin(), kv.second.end());
+    sort_dedupe(&v);
+  }
+  for (auto &kv : src->words) {
+    auto &v = dst->words[kv.first];
+    v.insert(v.end(), kv.second.begin(), kv.second.end());
+    sort_dedupe(&v);
+  }
+  dst->total_codes += src->total_codes;
+  dst->alpha_cnt += src->alpha_cnt;
+  dst->toned_cnt += src->toned_cnt;
 }
 
 // 字读音（直接命中 + 简→繁桥变体读音**并集**——简体字在词典里可能只有
@@ -286,7 +414,43 @@ bool Derive(const std::string &dict_path,
   const auto t0 = std::chrono::steady_clock::now();
 
   DictData d;
-  if (!parse_dict(dict_path, &d)) return false;
+  // 主 dict 先解析（雾凇类主文件 TSV 段只有 ASCII 字母桥——不进字/词桶
+  // = parse_dict 返回 false；有 import_tables 时不能在此返回，先解卷再判空）
+  bool main_ok = parse_dict(dict_path, &d);
+  // import_tables 分卷（2026-12-05，雾凇类：词条在主 dict 引用的卷文件
+  // 里）。相对主 dict 所在目录解析；缺 .dict.yaml 后缀自动补；任一卷
+  // 缺失/不可解析 → 推导失败保持编译期表（部分词表推导会给出错误读音，
+  // 宁缺毋滥）。卷数保险丝 16。
+  bool has_imports = false;
+  {
+    std::string data;
+    if (read_file(dict_path, &data)) {
+      for (const auto &imp : header_imports(data)) {
+        has_imports = true;
+        if (out->vols.size() >= 16) return false;
+        size_t slash = dict_path.find_last_of("\\/");
+        std::string dir =
+            slash == std::string::npos ? "" : dict_path.substr(0, slash + 1);
+        std::string vol = dir + imp;
+        if (vol.size() < 10 ||
+            vol.compare(vol.size() - 10, 10, ".dict.yaml") != 0)
+          vol += ".dict.yaml";
+        DictData vd;
+        if (!parse_dict(vol, &vd)) return false;
+        merge_dict_data(&d, &vd);
+        unsigned long long vm = 0, vs = 0;
+        stat_file(vol, &vm, &vs);
+        out->vols.push_back({vol, vm, vs});
+      }
+    }
+  }
+  if (!main_ok && !has_imports) return false;
+  if (d.chars.empty() && d.words.empty()) return false;
+  // 分卷合并后重算联合占比（parse_dict 写的是末文件口径，此处覆盖为并集）
+  d.alpha_codes = d.total_codes > 0 && d.alpha_cnt * 10 >= d.total_codes * 9;
+  d.toned_frac = d.total_codes > 0
+                     ? (double)d.toned_cnt / (double)d.total_codes
+                     : 0.0;
   out->alpha_codes = d.alpha_codes;
   out->toned_frac = d.toned_frac;
 
@@ -326,21 +490,31 @@ bool Derive(const std::string &dict_path,
     if (chars.empty() || chars.size() > kMaxSyls) continue;
 
     // ① 词级读音（优先；词码连写/空格分隔均可，先剥空格再按每字
-    // 读音切分成音节序列）。
+    // 读音切分成音节序列）。多音词 = 词典多码形——**全部码形都取**
+    //（2026-12-05 用户定案：多音字词需要多个读音都取），同读音去重；
+    // 条数保险 kTokenCap（词典多码形词罕见超过）。
     std::vector<std::vector<std::string>> readings;
     bool from_word = false;
     auto wit = d.words.find(t);
     if (wit != d.words.end()) {
+      std::unordered_set<std::string> seen;
       for (const auto &r : wit->second) {
+        if (readings.size() >= kTokenCap) break;
         std::string code_flat;
         code_flat.reserve(r.code.size());
         for (char c : r.code)
           if (c != ' ') code_flat.push_back(c);
         std::vector<std::string> seq;
         if (split_word_code(d, &memo, code_flat, chars, 0, 0, &seq)) {
-          readings.push_back(std::move(seq));
-          from_word = true;
-          break;
+          std::string key;
+          for (const auto &s : seq) {
+            if (!key.empty()) key.push_back(' ');
+            key += s;
+          }
+          if (seen.insert(std::move(key)).second) {
+            readings.push_back(std::move(seq));
+            from_word = true;
+          }
         }
       }
     }
@@ -432,8 +606,10 @@ bool Derive(const std::string &dict_path,
 
 namespace {
 
+// v3 = import_tables 分卷（2026-12-05）：缓存头追加分卷路径/mtime/size，
+// 推导源含卷内容——旧 v2 缓存 magic 失配自动全量重推导。
 constexpr char kCacheMagic[12] = {'R', 'L', 'L', 'M', 'B', 'L',
-                                  'E', 'X', 'v', '1', '\0', '\0'};
+                                  'E', 'X', 'v', '3', '\0', '\0'};
 
 bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
 bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
@@ -474,7 +650,13 @@ bool SaveCache(const std::string &cache_path, const LexResult &res) {
             wr_num<double>(f, res.unknown_syls_frac) &&
             wr_num<uint64_t>(f, res.dict_mtime) &&
             wr_num<uint64_t>(f, res.dict_size) &&
-            wr_str(f, res.dict_path);
+            wr_str(f, res.dict_path) &&
+            wr_num<uint32_t>(f, (uint32_t)res.vols.size());
+  for (const auto &v : res.vols) {
+    if (!ok) break;
+    ok = wr_str(f, v.path) && wr_num<uint64_t>(f, v.mtime) &&
+         wr_num<uint64_t>(f, v.size);
+  }
   for (const auto &e : res.entries) {
     if (!ok) break;
     ok = wr_num<int32_t>(f, (int32_t)e.tid) &&
@@ -518,6 +700,18 @@ bool LoadCache(const std::string &cache_path,
       !rd_num<uint64_t>(f, &mtime) || !rd_num<uint64_t>(f, &size) ||
       !rd_str(f, &dict_path))
     return fail();
+  uint32_t n_vols = 0;
+  if (!rd_num<uint32_t>(f, &n_vols)) return fail();
+  for (uint32_t i = 0; i < n_vols; i++) {
+    LexResult::VolRef v;
+    uint64_t vm = 0, vs = 0;
+    if (!rd_str(f, &v.path) || !rd_num<uint64_t>(f, &vm) ||
+        !rd_num<uint64_t>(f, &vs))
+      return fail();
+    v.mtime = vm;
+    v.size = vs;
+    r.vols.push_back(std::move(v));
+  }
   r.n_vocab = n_vocab;
   r.covered = (int)covered;
   r.cjk_tokens = (int)cjk;
@@ -551,6 +745,12 @@ bool LoadCache(const std::string &cache_path,
   unsigned long long cur_mtime = 0, cur_size = 0;
   if (!stat_file(r.dict_path, &cur_mtime, &cur_size)) return false;
   if (cur_mtime != r.dict_mtime || cur_size != r.dict_size) return false;
+  // 分卷同样校验 mtime/size（任一卷变更 = 重推导）
+  for (const auto &v : r.vols) {
+    unsigned long long vm = 0, vs = 0;
+    if (!stat_file(v.path, &vm, &vs)) return false;
+    if (vm != v.mtime || vs != v.size) return false;
+  }
   *out = r;
   return true;
 }

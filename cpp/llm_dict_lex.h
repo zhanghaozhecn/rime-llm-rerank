@@ -15,7 +15,7 @@
 //   token 基准读音集才保留），防组合爆炸 + 去错组合；非拼音码（形码）
 //   不过滤，按权重 cap；
 // - 推导结果缓存 llm_rerank/<方案>/beam_lex.bin（键 = dict 路径 +
-//   mtime + size + n_vocab）。
+//   mtime + size + n_vocab + import_tables 各卷 mtime/size）。
 #ifndef RIME_GEAR_LLM_DICT_LEX_H_
 #define RIME_GEAR_LLM_DICT_LEX_H_
 
@@ -41,6 +41,14 @@ struct LexResult {
   unsigned long long dict_mtime = 0;
   unsigned long long dict_size = 0;
   unsigned int n_vocab = 0;
+  // import_tables 分卷（2026-12-05）：主 dict 头部引用的卷文件——缓存键
+  // 一部分，任一卷缺失/变更 = 重推导。
+  struct VolRef {
+    std::string path;
+    unsigned long long mtime = 0;
+    unsigned long long size = 0;
+  };
+  std::vector<VolRef> vols;
 };
 
 // 推导：dict 文件 + token 表面 + 编译期基准读音（投影过滤基准）→ 结果。

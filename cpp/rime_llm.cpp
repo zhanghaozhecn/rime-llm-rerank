@@ -1645,7 +1645,9 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
                          std::vector<std::array<double, 3>> * ce3_out = nullptr,
                          bool * prep_hit_out = nullptr,
                          const std::atomic<long> * cancel_gen = nullptr,
-                         long my_gen = 0) {
+                         long my_gen = 0,
+                         const std::vector<rime_llm_beam::Result::PathRow> *
+                             beam_paths = nullptr) {
     scores_out.assign(cands.size(), -1e10);
     if (ce3_out)  // 三分量初值 NaN（缺 token / 失败位 → 调试端显示空）
         ce3_out->assign(cands.size(), {NAN, NAN, NAN});
@@ -1670,8 +1672,29 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
     int vs = llama_vocab_n_tokens(g_vocab);
 
     // 按 token 数分组
+    // 免费行扩容（2026-12-05）：token 序列 = beam 终态路径**前缀**的候选，
+    // CE 分量直接取 beam 导出值（beam 侧按 ce_target 同式折算），不进
+    // decode 行计划。beam 与本函数的 ubatch 形状不同 → 数值低位浮点差
+    // （KV 内容相同），融合序不受影响。字词模式 paths 空 = 原行为。
+    std::vector<int> beam_hit(n_cands, -1);
+    if (beam_paths) {
+        for (int i = 0; i < n_cands; i++) {
+            const auto & t = cands[i];
+            if (t.empty()) continue;
+            for (size_t p = 0; p < beam_paths->size(); p++) {
+                const auto & pr = (*beam_paths)[p];
+                if ((int)t.size() > (int)pr.tids.size()) continue;
+                bool eq = true;
+                for (size_t k = 0; k < t.size(); k++) {
+                    if (pr.tids[k] != (int)t[k]) { eq = false; break; }
+                }
+                if (eq) { beam_hit[i] = (int)p; break; }
+            }
+        }
+    }
     std::vector<int> idx2, idx3;
     for (int i = 0; i < n_cands; i++) {
+        if (beam_hit[i] >= 0) continue;
         if (cands[i].size() >= 2) idx2.push_back(i);
         if (cands[i].size() >= 3) idx3.push_back(i);
     }
@@ -1707,6 +1730,26 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
     auto ts_ce1_1 = std::chrono::high_resolution_clock::now();
     double ms_ce1 =
         std::chrono::duration<double, std::milli>(ts_ce1_1 - ts_ce1_0).count();
+
+    // beam 前缀候选覆盖 CE1（并补 CE2+ 分量）——放在 Step1 之后统一覆盖
+    int n_beam_free = 0;
+    for (int i = 0; i < n_cands; i++) {
+        if (beam_hit[i] < 0) continue;
+        const auto & pr = (*beam_paths)[(size_t)beam_hit[i]];
+        const int nt = (int)cands[i].size();
+        const int use = (std::min)(nt, 3);
+        const double w[3] = {kCeW1, kCeW2, kCeW3};
+        double cs = 0.0;
+        for (int k = 0; k < use; k++) {
+            cs += w[k] * pr.ces[(size_t)k];
+            if (ce3_out) (*ce3_out)[i][k] = pr.ces[(size_t)k];
+        }
+        ce_sum[i] = cs;
+        n_beam_free++;
+    }
+    if (n_beam_free > 0)
+        log_msg("beam_rows: free=%d/%d paths=%zu", n_beam_free, n_cands,
+                beam_paths ? beam_paths->size() : (size_t)0);
 
     // 中断检查（Step2 前）：此时未分配 worker seq，无 KV 泄漏
     if (cancelled()) return false;
@@ -2328,8 +2371,15 @@ struct AsyncTask {
     // 句子 CE（2026-11-30，分支 B）：ngram 组句 top-5 的整句文本——与词级
     // 评分共用同一 ctx prep，一次批 forward 算 sum_ce（仅显示用）
     std::vector<std::string> sent_texts;
+    // 免费行扩容（2026-12-05）：beam 终态路径快照（lua_beam_sentences 时
+    // 存全局，提交时拷贝进任务；worker 侧无竞态）——score_batch 对「token
+    // 序列 = 某路径前缀」的候选取导出 CE、不进 decode 行计划。
+    std::vector<rime_llm_beam::Result::PathRow> beam_paths;
     std::chrono::steady_clock::time_point enq_at;
 };
+// 免费行扩容（2026-12-05）：最近一次 beam_sentences 的终态路径快照
+//（整句模式 lua 每键刷新；字词模式不调 beam_sentences = 恒空）
+static std::vector<rime_llm_beam::Result::PathRow> g_last_beam_paths;
 static AsyncTask g_async_task;
 
 struct AsyncRes {
@@ -2583,7 +2633,8 @@ static void async_worker_loop() {
         bool done = false;
         try {
             done = score_batch(ctx_ids, cand_ids, res.scores, &res.ce3,
-                               &res.prep_hit, &g_async_gen, task.gen);
+                               &res.prep_hit, &g_async_gen, task.gen,
+                               &task.beam_paths);
         } catch (...) {
             log_msg("ERROR: exception in async score_batch");
         }
@@ -2754,6 +2805,7 @@ static int lua_async_submit(lua_State * L) {
         g_async_task.cand_texts = std::move(cands);
         g_async_task.pm_texts = std::move(pm);
         g_async_task.sent_texts = std::move(sent);
+        g_async_task.beam_paths = g_last_beam_paths;
         g_async_task.enq_at = std::chrono::steady_clock::now();
     }
     g_async_cv.notify_all();
@@ -3528,6 +3580,7 @@ int lua_beam_sentences(lua_State *L) {
     }
   }
   rime_llm_beam::Result r;
+  g_last_beam_paths.clear();   // 免费行扩容：beam 未跑/失败不留旧路径
   bool ok = (!beam_ids.empty())
       ? rime_llm_beam::Beam::Instance().Run(code, beam_ids, beam_root,
                                             nullptr, &r)
@@ -3536,6 +3589,7 @@ int lua_beam_sentences(lua_State *L) {
     lua_pushnil(L);
     return 1;
   }
+  g_last_beam_paths = r.paths;  // 免费行扩容：供 async_submit 快照
   lua_newtable(L);
   lua_pushboolean(L, 1);
   lua_setfield(L, -2, "ok");
