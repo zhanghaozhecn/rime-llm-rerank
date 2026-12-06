@@ -999,6 +999,10 @@ local function processor(key, env)
 
             local dbg_flag = sc:get_bool("llm_rerank/debug_fusion")
             _G.llm_debug_enabled = dbg_flag or false
+            -- 整句引擎原生直通（2026-12-06 用户定案，与源码版同构）：整句
+            -- 模式不使用词频账本——提交不 bump、不推 tick（C 行照写、path
+            -- 归因照记；退款栈照压，无账目自然无对象）。账本只由字词模式喂。
+            local sent_mode = sc:get_bool("llm_rerank/sentence_mode") or false
             for _, w in ipairs(new_words) do
                 -- 含中文才分配码，跳过纯英文/数字/标点
                 local has_chinese = w:match("[^\1-\127]")
@@ -1038,9 +1042,11 @@ local function processor(key, env)
                     attr = build_attribution(w, strip, live_code)
                 end
                 if attr then
-                    stats_ensure_schema()
-                    _G.user_freq_tick = (_G.user_freq_tick or 0) + 1
-                    local tick_after = _G.user_freq_tick
+                    if not sent_mode then
+                        stats_ensure_schema()
+                        _G.user_freq_tick = (_G.user_freq_tick or 0) + 1
+                    end
+                    local tick_after = _G.user_freq_tick or 0
                     local cid = _G.llm_write_c
                                 and _G.llm_write_c(w, attr.full_code,
                                                    tick_after, true, attr.path)
@@ -1049,7 +1055,9 @@ local function processor(key, env)
                     for _, aw in ipairs(attr.words) do
                         local before = _G.user_freq_eff
                             and _G.user_freq_eff(aw.w, aw.code) or 0
-                        stats_bump(aw.w, aw.code, tick_after)
+                        if not sent_mode then
+                            stats_bump(aw.w, aw.code, tick_after)
+                        end
                         local after = _G.user_freq_eff
                             and _G.user_freq_eff(aw.w, aw.code) or 0
                         grp[#grp + 1] = aw
@@ -1065,11 +1073,14 @@ local function processor(key, env)
                     end
                     commit_stack_push(w, attr.full_code, tick_after, cid, grp)
                 elseif has_chinese then
-                    stats_ensure_schema()
-                    local before = _G.user_freq_eff and _G.user_freq_eff(w, code) or 0
-                    local t_before = _G.user_freq_tick or 0
-                    stats_bump(w, code)
-                    local after = _G.user_freq_eff and _G.user_freq_eff(w, code) or 0
+                    local before, after, t_before = 0, 0, 0
+                    if not sent_mode then
+                        stats_ensure_schema()
+                        before = _G.user_freq_eff and _G.user_freq_eff(w, code) or 0
+                        t_before = _G.user_freq_tick or 0
+                        stats_bump(w, code)
+                        after = _G.user_freq_eff and _G.user_freq_eff(w, code) or 0
+                    end
                     local tick_after = _G.user_freq_tick or 0
                     local cid = _G.llm_write_c
                                 and _G.llm_write_c(w, code, tick_after, true)

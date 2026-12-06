@@ -44,6 +44,9 @@ print(string.format("[smoke] model ready %.0fs", os.clock() - t0))
 
 local filter = dofile("../user/llm_filter.lua")
 assert(type(filter) == "function", "filter not loaded")
+-- 2026-12-06 整句引擎原生直通（用户定案）：默认整句已切透传分支——本冒烟
+-- 专测旧融合管线（L 行 / CE / 异步挂账），经 FUSION 回退开关进入。
+_G.llm_sent_fusion = true
 local CORPUS = {}
 _G.llm_corpus_write = function(line) CORPUS[#CORPUS + 1] = line end
 _G.llm_debug_write = function(line, force) end  -- 拦截（污染真实 debug.txt）

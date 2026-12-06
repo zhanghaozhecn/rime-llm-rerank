@@ -83,6 +83,16 @@ end
 local filter = dofile("../user/llm_filter.lua")
 assert(type(filter) == "function", "filter not loaded")
 
+-- W 行捕获（2026-12-06 直通冒烟）：桩掉真写入器（lua_host 无 rime 用户
+-- 目录，真函数本就是 no-op），逐运行检查 status/flags/window。
+local WROWS = {}
+_G.llm_write_w = function(id, src, code2, ctx, etop, win, fin, tick,
+                          status, skip, prep, flags, comp)
+  WROWS[#WROWS + 1] = { code = code2, status = status, skip = skip,
+                        flags = flags, win = win, fin = fin }
+end
+local function lastw() return WROWS[#WROWS] end
+
 local OK, FAIL = 0, 0
 local function check(name, cond, detail)
   if cond then OK = OK + 1; print("[PASS] " .. name)
@@ -115,12 +125,16 @@ for _, c in ipairs(OUT) do
   if c.type == "ngram_group" then nbeam = nbeam + 1 end
 end
 check("A3 全自信只显示 1 条 beam 句", nbeam == 1, "nbeam=" .. nbeam)
-local win = (_G.llm_last_window and _G.llm_last_window.window) or {}
-local inwin = false
-for _, t in ipairs(win) do
-  if t == "今天天气" then inwin = true end   -- beam 候选 1 不进 CE 窗
+-- 2026-12-06 直通：无 CE 窗（层1/准入/评分全跳过）——W 行 flags=nofreq、
+-- window = 透传序（beam 置顶在前）；旧「beam 不进 CE 窗」语义在 G 段回退
+-- 路径复验。
+do
+  local w = lastw()
+  check("A4 直通 W 行 flags=nofreq", w and w.flags == "nofreq",
+        w and tostring(w.flags))
+  check("A4b 直通 window 前 20 = 透传序（beam 在前）",
+        w and w.win and w.win[1] == "今天天气", w and table.concat(w.win or {}, ","))
 end
-check("A4 beam 文本不进 CE 窗", not inwin, table.concat(win, ","))
 
 -- B：jttqzm 不全自信 → 候选 2 = 最长自信前缀（span 截断）
 -- 2026-12-04 统一上文规则：空上文垫「。」锚（原裸 BOS），jttqzm 首选
@@ -139,28 +153,46 @@ run({ mkc("今天", 0, 7), mkc("天气", 7, 13) },
 check("C1 有上文候选择 1 仍为 beam 句", OUT[1] and OUT[1].text == "今天天气",
       OUT[1] and OUT[1].text)
 
--- E：短码存在满覆盖词（非引擎组句）→ LLM 句同台融合、不置顶、不出前缀。
--- E1 引擎无同文本 → beam 句补进候选并进 CE 窗
+-- E：短码存在满覆盖词（非引擎组句）→ 直通 + 短码同台（2026-12-06 用户定案）：
+-- LLM 句不置顶——引擎序保持，beam 文本与引擎候选去重（同文本保持引擎位），
+-- 引擎没有的 beam 词追加在引擎候选之后；无层1 词频/CE/融合/span 重排，
+-- W 行 flags=nofreq。
 run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
-win = (_G.llm_last_window and _G.llm_last_window.window) or {}
-local taxwin, shortbeam = false, false
-for _, t in ipairs(win) do
-  if t == "税务" then taxwin = true end
-end
+check("E1 直通短码同台：引擎序保持（水务,水雾 在前）",
+      OUT[1] and OUT[1].text == "水务" and OUT[2] and OUT[2].text == "水雾",
+      table.concat((function() local t = {}
+        for _, c in ipairs(OUT) do t[#t + 1] = c.text end
+        return t end)(), ","))
+local ngrp3 = 0
 for _, c in ipairs(OUT) do
-  if c.type == "ngram_group" and c._end < 6 then shortbeam = true end
+  if c.type == "ngram_group" then ngrp3 = ngrp3 + 1 end
 end
-check("E1 满覆盖词存在时 LLM 句进 CE 窗（同台融合）", taxwin,
-      table.concat(win, ","))
-check("E2 此时不出自信前缀", not shortbeam)
+check("E2 引擎没有的 beam 词追加在引擎候选之后",
+      #OUT >= 3 and OUT[3].type == "ngram_group",
+      OUT[3] and (OUT[3].text .. "/" .. OUT[3].type))
+check("E3 此时不出自信前缀（ngram_group 恒 1 条）", ngrp3 == 1,
+      "ngroup=" .. ngrp3)
+local wr = WROWS[#WROWS]
+check("E4 W 行 ok + flags=nofreq（直通标记）",
+      wr and wr.status == "ok" and wr.flags == "nofreq",
+      wr and (tostring(wr.status) .. "/" .. tostring(wr.flags)))
+check("E5 W window = 透传序（引擎序 + beam 追加）",
+      wr and wr.win and wr.win[1] == "水务" and wr.win[2] == "水雾"
+        and wr.win[3] == "税务",
+      wr and table.concat(wr.win or {}, ","))
 
--- E2 引擎已有同文本（税务）→ 不重复注入
+-- E4 引擎已有同文本（税务）→ 不重复注入，直通序 = 纯引擎序
 run({ mkc("税务", 0, 6), mkc("水务", 0, 6) }, "shuiwu", 6)
 local ngrp = 0
 for _, c in ipairs(OUT) do
   if c.type == "ngram_group" then ngrp = ngrp + 1 end
 end
-check("E3 同文本满覆盖词不重复注入", ngrp == 0, "ngroup=" .. ngrp)
+check("E6 同文本满覆盖词不重复注入", ngrp == 0, "ngroup=" .. ngrp)
+check("E7 直通序 = 引擎原序（税务,水务）",
+      OUT[1] and OUT[1].text == "税务" and OUT[2] and OUT[2].text == "水务",
+      table.concat((function() local t = {}
+        for _, c in ipairs(OUT) do t[#t + 1] = c.text end
+        return t end)(), ","))
 
 -- D：码不可达（z 开头无音节）→ beam nil，不崩、按引擎序输出
 run({ mkc("在", 0, 1), mkc("贼", 0, 1) }, "zz", 2)
@@ -173,6 +205,23 @@ check("F1 残留 ngram_group 被忽略，beam 仍出候选 1",
       OUT[1] and OUT[1].text == "今天天气", OUT[1] and OUT[1].text)
 check("F2 _G.llm_ngram_group 恒 false", _G.llm_ngram_group == false,
       tostring(_G.llm_ngram_group))
+
+-- G：直通回退开关（2026-12-06）：_G.llm_sent_fusion=true（或 env
+-- RIME_LLM_SENT_FUSION=1）→ 旧融合管线照常——层1 词频 + CE 评分 + 融合
+-- 序 + span 显示序，beam 句回 CE 窗同台比较。
+_G.llm_sent_fusion = true
+run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
+local wr2 = lastw()
+local taxwin2 = false
+for _, t in ipairs(wr2 and wr2.win or {}) do
+  if t == "税务" then taxwin2 = true end
+end
+check("G1 FUSION 回退：beam 句回 CE 窗同台融合（旧管线可用）", taxwin2,
+      wr2 and table.concat(wr2.win or {}, ","))
+check("G2 FUSION 回退：W 行无 nofreq 标记",
+      wr2 and (wr2.flags or "") ~= "nofreq",
+      wr2 and tostring(wr2.flags))
+_G.llm_sent_fusion = nil
 
 print(string.format("PASS=%d FAIL=%d", OK, FAIL))
 if FAIL > 0 then error("smoke failed") end

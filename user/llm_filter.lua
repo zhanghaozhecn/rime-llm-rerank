@@ -3054,6 +3054,55 @@ return function(translation, env)
         live("S|" .. os.date("%H:%M:%S") .. "|freq_only|" ..
              live_esc(code) .. "|" .. live_esc(ctx_src))
     end
+    -- ═══ 整句引擎原生直通（2026-12-06 用户定案，与源码版同构）═══
+    -- 整句模式取消词频账本（层1 查询）、CE 评分、融合分排序、span 显示序
+    -- 重排——LLM 仅 beam 组句 + 自信前缀（上方 beam merge 已完成置顶/短码
+    -- 同台合并），其余候选按引擎原序原范围整体透传。真机「卡」主因 = 每键
+    -- CE 评分 + 150ms 预算等待 + 融合，一并去除；层1 文本查账词频 boost
+    -- （fen/fei/fan 洪水根因）结构性消失。
+    -- 回退开关：RIME_LLM_SENT_FUSION=1（或 _G.llm_sent_fusion=true）走旧
+    -- 融合管线。字词模式与本分支无关（beam_mode=false 不进此分支）。
+    local sent_engine_order = true
+    if _G.llm_sent_fusion == true then
+        sent_engine_order = false
+    else
+        local sf = os.getenv("RIME_LLM_SENT_FUSION")
+        if sf == "1" then sent_engine_order = false end
+    end
+    if cfg.sentence_mode and beam_mode and sent_engine_order then
+        live("S|" .. os.date("%H:%M:%S") .. "|engine_order|" ..
+             live_esc(code) .. "|" .. live_esc(ctx_src))
+        -- W 尾字段 v9 类标需要的 comp 集（层1 块里才建，直通分支自建）
+        local comp_of = {}
+        for _, c in ipairs(all) do
+            if cand_is_completion(c) then comp_of[c.text] = true end
+        end
+        local win20 = {}
+        for i, c in ipairs(all) do
+            if i > 20 then break end
+            win20[i] = c.text
+        end
+        -- 透传序 = 合并后的 all（置顶形态 = beam 候选在前 + 引擎原序；
+        -- 短码同台形态 = 引擎原序 + beam 追加），最终按文本去重保首现。
+        local u, out = {}, {}
+        for _, c in ipairs(all) do
+            if not u[c.text] then
+                u[c.text] = true
+                out[#out + 1] = c
+            end
+        end
+        -- 常开语料 W ok：window/final = 透传序前 20；flags=nofreq（研究侧
+        -- 剔 CE 算术，与源码版同款）
+        if wid then
+            local fin20 = texts_of(out, 20)
+            _G.llm_write_w(wid, ctx_src, code, context, engine_top, win20,
+                           fin20, tick, "ok", "", false, "nofreq",
+                           comp_positions(win20, comp_of) .. ";" ..
+                           comp_positions(fin20, comp_of))
+        end
+        for _, c in ipairs(out) do yield(c) end
+        return
+    end
     -- ═══ 层1: 全体候选 用户词频打分重排（v3 两层重排, 2026-11-07 定案）═══
     -- 全体候选 S1 = FREQ_BETA·log1p(eff) + 累计 Unigram 项, 稳定降序（同分保引擎序）,
     -- 按 CE 预算选评分集（层2 三项融合重排）, 其余按层1 序透传。

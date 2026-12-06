@@ -83,6 +83,9 @@ local env = { engine = { schema = { config = cfgmock },
                          context = { input = "vkh" } } }
 
 local filter = dofile("..\\user\\llm_filter.lua")
+-- 2026-12-06 整句引擎原生直通（用户定案）：默认整句已切透传分支——本冒烟
+-- 专测旧融合管线的整读层/偏置语义，经 FUSION 回退开关进入。
+_G.llm_sent_fusion = true
 print("[smoke] filter loaded:", type(filter))
 
 local m = require("rime_llm")

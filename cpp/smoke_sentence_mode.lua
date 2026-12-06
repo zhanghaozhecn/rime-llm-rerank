@@ -95,6 +95,9 @@ end
 
 local filter = dofile("../user/llm_filter.lua")
 assert(type(filter) == "function", "filter not loaded")
+-- 2026-12-06 整句引擎原生直通（用户定案）：默认整句已切透传分支——本冒烟
+-- 专测旧融合管线（统一准入窗 / CE / 融合序），经 FUSION 回退开关进入。
+_G.llm_sent_fusion = true
 
 -- 语料写入打桩（W 行断言用；同 smoke_async）
 local CORPUS = {}
