@@ -121,6 +121,11 @@ class Beam {
   void ResetCache();
   bool ready() const { return ready_.load(); }
 
+  // 束宽配置（2026-12-07 用户定案 sent_beam 配置项）：运行期改宽度——
+  // 增量缓存键 cache.beam 使变宽自动冷跑（无需额外失效）。raw 钳 [1,32]；
+  // config 层（schema sent_beam）钳 [4,8]。未调用时用 Init 的 env 兜底值。
+  void SetBeam(int beam);
+
   // code = 活动段切片；ctx = 归一化上文（不含组合区）。
   // lattice 非空且与 code 同坐标系时使用它，否则按全拼音节集自建。
   bool Run(const std::string &code, const std::string &ctx,

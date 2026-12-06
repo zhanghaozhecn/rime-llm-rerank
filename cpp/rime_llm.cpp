@@ -3669,6 +3669,18 @@ int lua_beam_sentences(lua_State *L) {
       lua_pop(L, 1);
     }
   }
+  // 束宽配置（2026-12-07 sent_beam 配置项）：可选第 4 参表 {beam=N}——
+  // lua 读 schema llm_rerank/sent_beam（钳 [4,8]）传入，Run 前 SetBeam
+  //（增量缓存键 cache.beam 使变宽自动冷跑）。缺省保持 Init 的 env/8。
+  if (lua_istable(L, 4)) {
+    lua_getfield(L, 4, "beam");
+    if (lua_isnumber(L, -1)) {
+      int b = (int)lua_tointeger(L, -1);
+      if (b >= 1 && b <= 32)
+        rime_llm_beam::Beam::Instance().SetBeam(b);
+    }
+    lua_pop(L, 1);
+  }
   // Step B + 预计划 + 合批 Run：同一把 g_mutex 连续覆盖 seq_cp 与 decode
   //（否则 worker 的评分尾清理可能擦掉刚 cp 的 KV）。
   std::vector<uint32_t> beam_ids;
