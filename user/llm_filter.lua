@@ -870,14 +870,15 @@ local function init_config(env)
         cfg.ce_cands = (v > 16) and 16 or v
     end
     -- 组句束宽（2026-12-07 sent_beam 配置项，用户定案）：整句模式 beam
-    -- 宽度，钳 [4,8]，缺键回落 env RIME_LLM_SENT_BEAM → 8（config 优先，
-    -- env 留作 A/B 旋钮）。直通后整句唯一 LLM 成本 = beam，宽度即性价比。
+    -- 宽度，钳 [4,8]，缺键回落 env RIME_LLM_SENT_BEAM → 6（2026-12-07
+    -- 用户定案默认 6；config 优先，env 留作 A/B 旋钮）。直通后整句唯一
+    -- LLM 成本 = beam，宽度即性价比。
     v = sc:get_int("llm_rerank/sent_beam")
     if v and v >= 4 and v <= 8 then
         cfg.sent_beam = v
     else
         local eb = tonumber(os.getenv("RIME_LLM_SENT_BEAM") or "")
-        cfg.sent_beam = (eb and eb >= 1 and eb <= 32) and eb or 8
+        cfg.sent_beam = (eb and eb >= 1 and eb <= 32) and eb or 6
     end
     v = sc:get_int("llm_rerank/cpu_cores")
     if v then cfg.cpu_cores = v end
@@ -2791,7 +2792,7 @@ return function(translation, env)
             end
         end
         local okb, br = pcall(llm.beam_sentences, code, context, cand_txts,
-                              { beam = cfg.sent_beam or 8 })
+                              { beam = cfg.sent_beam or 6 })
         if okb and type(br) == "table" and br.sentences and br.sentences[1]
                 and ctor then
             beam_ok = true

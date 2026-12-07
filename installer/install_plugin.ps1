@@ -362,8 +362,8 @@ $PARAM_DEFAULTS = [ordered]@{
   #   ce_cands 默认随模式（2026-12-05 用户定案：整句 6 / 字词 10，缺键时按
   #   模式回填，显式配置照用），内部硬上限 16；免费候选不计数。
   #   2026-12-07 直通后整句模式不再消费 ce_cands——GUI 整句档该行改显示
-  #   sent_beam（组句束宽 4-8，默认 8）；ce_cands 键保留（字词语义）。
-  sent_beam = 8
+  #   sent_beam（组句束宽 4-8，默认 6）；ce_cands 键保留（字词语义）。
+  sent_beam = 6
   sentence_mode = $false; debug_fusion = $false
   # 2026-12-03 用户定案：整句模式只保留 LLM beam 一种，ngram 两档退役。
   # 两键保留在读取/写回面（旧方案兼容），落盘恒 false。
@@ -1194,7 +1194,7 @@ function Run-InstallerGui {
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
   $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n整句模式开启时本项固定为 .{2,}（输入框锁定）。"
-  $tipMaxCand = "参数行随模式切换（2026-12-07）：`n· 字词 = 评分候选数 ce_cands（整句 6 / 字词 10，硬上限 16；免费候选不计数）：层1 词频序前 N 个候选算完整 CE1-4（+ 尾长项），CE 免费候选也进窗。`n· 整句 = 组句束宽 sent_beam（4-8，默认 8）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本，wx1000 实测 beam8 为准确率峰值。"
+  $tipMaxCand = "参数行随模式切换（2026-12-07）：`n· 字词 = 评分候选数 ce_cands（整句 6 / 字词 10，硬上限 16；免费候选不计数）：层1 词频序前 N 个候选算完整 CE1-4（+ 尾长项），CE 免费候选也进窗。`n· 整句 = 组句束宽 sent_beam（4-8，默认 6）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本，wx1000 实测 beam8 为准确率峰值（默认 6 = 用户性价比取舍）。"
   $tipCores = "推理用的 CPU 线程数（默认 4）。不要超过本机物理核；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
   $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 标准测试 10 个 4-token 候选（CE2+CE3+CE4）的候选段延迟，预填充不计；`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n开启后编码匹配固定为 .{2,}（2 码起参与重排，输入框锁定）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
@@ -1495,7 +1495,7 @@ function Run-InstallerGui {
   $rbWord.Checked = ($dm -eq 0)
   $rbSent.Checked = ($dm -eq 1)
   $script:modeSuppress = $false
-  # 参数行初始默认（2026-12-07 sent_beam：字词=评分候选数 10 / 整句=束宽 8）
+  # 参数行初始默认（2026-12-07 sent_beam：字词=评分候选数 10 / 整句=束宽 6）
   $script:slotCe = if ($dm -eq 1) { "6" } else { "10" }
   $script:slotBeam = "8"
   $paramEdits["ce_cands"].Text = $script:slotCe
@@ -1649,7 +1649,7 @@ function Run-InstallerGui {
     if (-not ($sec -and $sec.ContainsKey("ce_cands"))) {
       $v.ce_cands = if ($v.sentence_mode) { 6 } else { 10 }
     }
-    # 组句束宽（2026-12-07 sent_beam）：方案缺键回填默认 8（引擎 env 兜底）
+    # 组句束宽（2026-12-07 sent_beam）：方案缺键回填默认 6（引擎 env 兜底）
     if (-not ($sec -and $sec.ContainsKey("sent_beam"))) {
       $v.sent_beam = $PARAM_DEFAULTS["sent_beam"]
     }
