@@ -1,5 +1,7 @@
--- smoke_ce4.lua — CE1-4 / tok_ids 冒烟（2026-12-03，插件版）
--- 只需模型；不依赖引擎。token id 序列 + 4-token 候选评分（step4 路径）。
+-- smoke_ce4.lua — CE / tok_ids 冒烟（2026-12-03，插件版；2026-12-07
+-- 字词 CE 回归 CE1-3 re-baseline：4-token 候选现走 CE1-3 + 尾锚 3，
+-- 原 step4 路径已移除，断言为排名/打印类不受影响）
+-- 只需模型；不依赖引擎。token id 序列 + 多 token 候选评分。
 package.cpath = [[build/Release/?.dll]]
 local SMK = os.getenv("TEMP") .. "\\ce4_smoke"
 os.execute('mkdir "' .. SMK .. '" 2>nul')

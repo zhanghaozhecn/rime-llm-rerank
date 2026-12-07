@@ -102,9 +102,11 @@ static int          g_n_seq_max       = 64;  // CE 分区 seq 用量上限（单
 // 180k 网格 w2×w3×β, 偶半选→奇半验四半区一致）: (1.0, 1.10, 0.60)
 // + β 12→14（calibrate_model_05b, τ=400 词频侧与模型无关不动）。
 // 2026-12-03：CE1-4 + 尾长项（与源码版同口径；12L Q4 pdsp wiki 60k 双半
-// OOF：wrong 3.467%→3.433%）。与源码版 kCeW/kCeTailW 逐值一致。
+// OOF：wrong 3.467%→3.433%，增益噪声级）。**2026-12-07 用户令字词回归
+// CE1-3（去 CE4）**：与整句同式，CE decode 3 步 → 2 步省 1/3；与源码版
+// kCeW/kCeTailW 逐值一致（kCeW[3]=0.45 仅存协议兼容说明）。
 static constexpr double kCeW1 = 1.0, kCeW2 = 1.10, kCeW3 = 0.60,
-                        kCeW4 = 0.45, kCeTailW = 0.20;
+                        kCeTailW = 0.20;
 
 // ============================================================
 // 模型状态
@@ -1821,7 +1823,6 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
     }
 
     bool step2_ok = false;
-    bool step3_ok = false;
     // CE step1 合批（2026-12-05）：handed 命中的首 token 行零 decode 直接取
     // CE2（KV 已在 handed seq 上，step3 续 decode 照常）；缺失行回退独立
     // 补 decode。r2_seq[u] = 首 token 的 worker seq（step3 复用基准）。
@@ -1995,7 +1996,6 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
         llama_batch_free(b3);
         auto ts3_1 = std::chrono::high_resolution_clock::now();
         ms3 = std::chrono::duration<double, std::milli>(ts3_1 - ts3_0).count();
-        step3_ok = true;
     } else if (V > 0) {
         // step2 失败：idx3 候选直接置哨兵（旧实现跟随一次必败 decode，结果相同）
         for (auto& r : rows3)
@@ -2005,104 +2005,17 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
                 for (int ci : r.cands) (*ce3_out)[ci] = {NAN, NAN, NAN};
     }
 
-    // ---- Step 4（2026-12-03，CE1-4 口径，与源码版逐行同构）----
-    // 前缀 (c0,c1,c2) 去重，seq 复用 step3 行；行数 ≤ 候选数。
-    {
-        std::vector<int> idx4;
-        for (int i = 0; i < n_cands; i++)
-            if ((int)cands[i].size() >= 4) idx4.push_back(i);
-        if (!idx4.empty() && step3_ok) {
-            if (cancelled()) {
-                auto *mem0 = llama_get_memory(g_ctx);
-                for (int s = 1; s <= seq_top; s++)
-                    llama_memory_seq_rm(mem0, s, 0, -1);
-                return false;
-            }
-            auto ts4_0 = std::chrono::high_resolution_clock::now();
-            struct Row4 { int base; llama_token tok2; std::vector<int> cands; int seq; };
-            std::vector<Row4> rows4;
-            for (int ci : idx4) {
-                int base = -1;
-                for (int v = 0; v < V; v++) {
-                    const Row3& r3 = rows3[v];
-                    if (r3.base >= 0 && r2_tok[r3.base] == cands[ci][0] &&
-                        r3.tok1 == cands[ci][1]) { base = v; break; }
-                }
-                int w = 0;
-                while (w < (int)rows4.size() &&
-                       !(rows4[w].base == base && rows4[w].tok2 == cands[ci][2]))
-                    w++;
-                if (w == (int)rows4.size())
-                    rows4.push_back({base, cands[ci][2], {}, 0});
-                rows4[w].cands.push_back(ci);
-            }
-            for (size_t w = 0; w < rows4.size();) {
-                if (rows4[w].base < 0) {
-                    for (int ci : rows4[w].cands) ce_sum[ci] = -1e10;
-                    rows4.erase(rows4.begin() + (long)w);
-                } else {
-                    ++w;
-                }
-            }
-            const int R4 = (int)rows4.size();
-            if (R4 > 0) {
-                std::vector<int> base_cnt(V, 0);
-                int fresh = seq_top;
-                for (auto& r : rows4) {
-                    if (++base_cnt[r.base] == 1) {
-                        r.seq = rows3[r.base].seq;   // ctx+c0+c1 已解码
-                    } else {
-                        r.seq = ++fresh;
-                        llama_memory_seq_cp(llama_get_memory(g_ctx),
-                                            rows3[r.base].seq, r.seq, 0, -1);
-                    }
-                }
-                seq_top = fresh;
-                llama_batch b4 = llama_batch_init(R4, 0, R4);
-                for (int w = 0; w < R4; w++) {
-                    b4.token[w] = rows4[w].tok2;
-                    b4.pos[w] = ctx_len + 2;
-                    b4.n_seq_id[w] = 1;
-                    b4.seq_id[w][0] = rows4[w].seq;
-                    b4.logits[w] = 1;
-                }
-                b4.n_tokens = R4;
-                if (llama_decode(g_ctx, b4) == 0) {
-                    for (int w = 0; w < R4; w++) {
-                        const double* cl = llama_get_ce_lse(g_ctx, w);
-                        float* l = llama_get_logits_ith(g_ctx, w);
-                        if (!cl || !l) {
-                            for (int ci : rows4[w].cands) ce_sum[ci] = -1e10;
-                            continue;
-                        }
-                        const float rm = (float)cl[0];
-                        const double rlse = cl[1];
-                        for (int ci : rows4[w].cands) {
-                            double c4 = -((double)(l[cands[ci][3]] - rm) - rlse);
-                            ce_sum[ci] += kCeW4 * c4;
-                        }
-                    }
-                } else {
-                    for (auto& r : rows4)
-                        for (int ci : r.cands) ce_sum[ci] = -1e10;
-                    log_msg("WARN: step4 decode failed");
-                    g_prep_ready = false;
-                }
-                llama_batch_free(b4);
-            }
-            auto ts4_1 = std::chrono::high_resolution_clock::now();
-            // S3 计时累加 step4（同一前缀链）
-            ms3 += std::chrono::duration<double, std::milli>(ts4_1 - ts4_0).count();
-        } else if (!idx4.empty()) {
-            for (int ci : idx4) ce_sum[ci] = -1e10;
-        }
-    }
+    // ---- Step 4（CE1-4 口径，2026-12-03 落地）已随 2026-12-07 用户令
+    // 移除：字词回归 CE1-3（增益噪声级，省 1/3 CE decode）。原实现 =
+    // 前缀 (c0,c1,c2) 去重 + seq 复用 step3 行的第四步 decode，历史见
+    // git 与 2026-12-03 标定记录。
 
-    // 尾长项（2026-12-03）：>4 token 的尾部不再 decode，线性补偿
+    // 尾长项（2026-12-07 尾锚改 3，与整句同式）：>3 token 的尾部不再
+    // decode，线性补偿
     for (int i = 0; i < n_cands; i++) {
         if (ce_sum[i] <= -1e9) continue;
         const int nt = (int)cands[i].size();
-        if (nt > 4) ce_sum[i] += kCeTailW * (double)(nt - 4);
+        if (nt > 3) ce_sum[i] += kCeTailW * (double)(nt - 3);
     }
 
     // ---- worker 序列 KV 清理（2026-09-04 修"推理自停"根因，与源码版同步）----
@@ -2122,8 +2035,8 @@ static bool score_batch(const std::vector<llama_token> & ctx_ids,
 
     // ---- 输出分数 ----
     auto ts_sc_0 = std::chrono::high_resolution_clock::now();
-    // 加权 CE 和取负（kCeW1/2/3 见配置区注释；4+ token 候选只算前三项，
-    // 尾部外推 2026-09-16 证伪删除：λ=0 全曲线最优，取消零损失）
+    // 加权 CE 和取负（kCeW1/2/3 见配置区注释；2026-12-07 起字词 CE1-3 +
+    // 尾锚 3（CE4 已去）；更早的尾部外推 2026-09-16 证伪删除）
     for (int i = 0; i < n_cands; i++) {
         scores_out[i] = ce_sum[i] > -1e9 ? -ce_sum[i] : -1e10;
     }
