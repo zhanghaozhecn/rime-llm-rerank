@@ -2769,6 +2769,9 @@ return function(translation, env)
         end
     end
     local beam_ok = false  -- 本键 beam 出了句（含不置顶的短码满覆盖词台）
+    -- 直通分支的调试数据源（2026-12-07）：beam 结果 br 在上面的 pcall 块里
+    -- 是局部的，engine_order 直通分支拿不到 → 提到这一层供 L/B 行发射。
+    local beam_dbg = nil
     if beam_mode and simp_on and pattern_ok and #code >= 2
             -- 2026-12-04 词典读音推导：门放宽到字母 + 声调数字（1-5）+
             -- 调键别名（- / < \ ; , >）——带调方案（terra 类）的原始码含
@@ -2798,6 +2801,10 @@ return function(translation, env)
                 and ctor then
             beam_ok = true
             local top = br.sentences[1]
+            -- 调试数据源（2026-12-07，直通分支 L/B 行用）：与源码版 B 行同构
+            beam_dbg = { text = top.text or "", pfull = br.pfull,
+                         fc = br.full_confident,
+                         prefix = br.prefix, pend = br.prefix_end }
             local function mk(end_off, text, words)
                 if type(text) ~= "string" or text == "" or end_off <= 0
                         or end_off > #code then return nil end
@@ -3112,6 +3119,50 @@ return function(translation, env)
                            fin20, tick, "ok", "", false, "nofreq",
                            comp_positions(win20, comp_of) .. ";" ..
                            comp_positions(fin20, comp_of))
+        end
+        -- 调试可观测性（2026-12-07 用户报障修复）：直通分支在此 return，
+        -- 而 L/C 发送全在下面的层1 块里 → 整句模式调试窗口此前永远空白
+        -- （只剩 S|engine_order 行）。这里按直通语义补发同构 L 头 + B 摘要
+        -- + C 候选行：未计算的项一律空串（查看器显示「—」，不显
+        -- 「0.0 = 14·log1p(0)」这种没算过的公式假象）。B 行与源码版同构，
+        -- 旧查看器 switch 无 B 分支 → 天然忽略。
+        if cfg.debug_fusion then
+            local eng_rank, seen_e = {}, {}
+            for i, c in ipairs(all) do
+                if not seen_e[c.text] then
+                    seen_e[c.text] = true
+                    eng_rank[c.text] = i
+                end
+            end
+            live(string.format("L|%s|%s|%s|%s|%s|%s|%.0f|%s|%d|%s|%s",
+                os.date("%H:%M:%S"), live_esc(code), "-",
+                live_esc(ctx_src), live_esc(context),
+                tostring(_G.user_freq_tick or 0), 0, "1", #out, "0", ""))
+            if beam_dbg then
+                live(table.concat({
+                    "B", os.date("%H:%M:%S"), live_esc(code),
+                    live_esc(beam_dbg.text or ""),
+                    (type(beam_dbg.pfull) == "number")
+                        and string.format("%.4f", beam_dbg.pfull) or "",
+                    beam_dbg.fc and "1" or "0",
+                    live_esc(type(beam_dbg.prefix) == "string"
+                             and beam_dbg.prefix or ""),
+                    tostring(beam_dbg.pend or 0)
+                }, "|"))
+            end
+            local emitted = 0
+            for i, c in ipairs(out) do
+                if emitted >= 20 then break end
+                emitted = emitted + 1
+                local s, e2 = cand_span(c)
+                local full = (s == seg_start and e2 == seg_end
+                              and not cand_is_sentence(c)) and "1" or "0"
+                live(table.concat({
+                    "C", tostring(eng_rank[c.text] or 0), live_esc(c.text),
+                    "", "", "", "", "", full, "0", tostring(i), "1",
+                    "", "", "", "", "", "0", "0", ""
+                }, "|"))
+            end
         end
         for _, c in ipairs(out) do yield(c) end
         return
