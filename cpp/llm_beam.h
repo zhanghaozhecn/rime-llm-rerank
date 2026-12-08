@@ -19,6 +19,7 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "llama.h"
@@ -103,6 +104,9 @@ struct Result {
 struct LexEntry {
   int tid = 0;
   std::vector<std::string> syls;  // 音节序列（trie 路径 = 逐音节子节点）
+  // 2026-12-08 整句读音先验（log P，负值=降权；0 = 无）。llm_dict_lex 从
+  // sentence_bias.tsv 查得：单字 token 用字+读音，多字 token 用词+码。
+  float prior = 0.0f;
 };
 
 class Beam {
@@ -159,6 +163,17 @@ class Beam {
   // pos_hyps 快照跨读音表不可信）。失败（空表/未就绪）返回 false，现表
   // 保持不变。
   bool ApplyLex(const std::vector<LexEntry> &entries);
+
+  // 只覆盖先验、不换表（2026-12-08，源码版同构）：全拼类方案判据不过、
+  // 保持编译期读音表时，按 (音节路径,tid) 覆盖 trie 先验。trie 结构与
+  // syls 不动、缓存不动——行为变化只来自路径分。无命中返回 false。
+  bool ApplyPriors(const std::vector<LexEntry> &entries);
+
+  // 非规范形词形转换（2026-12-08，源码版同构）：终态文本改写（左→右扫描、
+  // 长模式优先、等长替换）。只改表面文本，token 序列与分数不动；装载时按
+  // 模式字节长度降序排。空表 = 关闭（形码 / 用户清空）。
+  void SetRewrites(
+      const std::vector<std::pair<std::string, std::string>> &rewrites);
 
  private:
   Beam() = default;

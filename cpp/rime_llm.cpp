@@ -3781,10 +3781,15 @@ int lua_dict_lex(lua_State *L) {
   // 形码（2026-12-08）：第 3 参 = xingma → 关词典繁→简归一化（码由字形派生）。
   const bool xingma = lua_toboolean(L, 3) != 0;
   const bool t2s = !xingma;
+  // 先验表（2026-12-08）：第 4 参 = sentence_bias.tsv 绝对路径（可空）。
+  const char *prior_path = luaL_optstring(L, 4, "");
   if (!g_loaded.load() || !dict_path || !dict_path[0]) {
     lua_pushnil(L);
     return 1;
   }
+  rime_llm_dict_lex::PriorTable prior;
+  if (prior_path && prior_path[0])
+    rime_llm_dict_lex::LoadPriorTable(prior_path, &prior);
   unsigned nv_expect = 0;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -3792,14 +3797,15 @@ int lua_dict_lex(lua_State *L) {
   }
   rime_llm_dict_lex::LexResult res;
   bool ok = nv_expect && cache_path[0] &&
-            rime_llm_dict_lex::LoadCache(cache_path, dict_path, nv_expect,
-                                         &res, t2s);
+            rime_llm_dict_lex::LoadCache(cache_path, dict_path, prior_path,
+                                         nv_expect, &res, t2s);
   if (!ok) {
     // 推导源快照（短持锁拷贝）；推导与建 trie 都在推理锁外。
     std::vector<std::string> texts;
     std::vector<std::vector<std::vector<std::string>>> base;
     rime_llm_beam::Beam::Instance().SnapshotForLex(&texts, &base);
-    ok = rime_llm_dict_lex::Derive(dict_path, texts, base, &res, t2s);
+    ok = rime_llm_dict_lex::Derive(dict_path, prior_path, prior, texts, base,
+                                   &res, t2s);
     if (ok && cache_path[0])
       rime_llm_dict_lex::SaveCache(cache_path, res);
   }
@@ -3819,17 +3825,30 @@ int lua_dict_lex(lua_State *L) {
       std::lock_guard<std::mutex> lk(g_lex_mu);
       was_applied = !g_lex_applied.empty();
     }
+    bool restored = false;
     if (was_applied && restore_builtin_lex()) {
       std::lock_guard<std::mutex> lk(g_lex_mu);
       g_lex_applied.clear();
-      lua_pushstring(L, "builtin restored");
+      restored = true;
+    }
+    // 2026-12-08 全拼类多音词偏置（源码版同构）：**只覆盖先验、不重建
+    // 表**（结构零扰动，只有路径分变化）。无先验行时走原路（零行为变化）。
+    if (res.prior_hits > 0 &&
+        rime_llm_beam::Beam::Instance().ApplyPriors(res.entries)) {
+      snprintf(buf, sizeof(buf),
+               "%s+priors covered=%d/%d prior=%d toned=%.2f unknown_syls=%.2f "
+               "%.0fms",
+               restored ? "builtin restored; " : "kept ", res.covered,
+               res.cjk_tokens, res.prior_hits, res.toned_frac,
+               res.unknown_syls_frac, res.seconds * 1000.0);
     } else {
       snprintf(buf, sizeof(buf),
-               "kept covered=%d/%d toned=%.2f unknown_syls=%.2f %.0fms",
-               res.covered, res.cjk_tokens, res.toned_frac,
-               res.unknown_syls_frac, res.seconds * 1000.0);
-      lua_pushstring(L, buf);
+               "%scovered=%d/%d prior=0 toned=%.2f unknown_syls=%.2f %.0fms",
+               restored ? "builtin restored " : "kept ", res.covered,
+               res.cjk_tokens, res.toned_frac, res.unknown_syls_frac,
+               res.seconds * 1000.0);
     }
+    lua_pushstring(L, buf);
     return 1;
   }
   if (rime_llm_beam::Beam::Instance().ApplyLex(res.entries)) {
@@ -3838,15 +3857,31 @@ int lua_dict_lex(lua_State *L) {
       g_lex_applied = dict_path;
     }
     snprintf(buf, sizeof(buf),
-             "applied covered=%d/%d word=%d entries=%zu alpha=%d "
+             "applied covered=%d/%d word=%d entries=%zu prior=%d alpha=%d "
              "toned=%.2f unknown_syls=%.2f %.0fms",
              res.covered, res.cjk_tokens, res.word_hits, res.entries.size(),
-             (int)res.alpha_codes, res.toned_frac, res.unknown_syls_frac,
-             res.seconds * 1000.0);
+             res.prior_hits, (int)res.alpha_codes, res.toned_frac,
+             res.unknown_syls_frac, res.seconds * 1000.0);
     lua_pushstring(L, buf);
   } else {
     lua_pushstring(L, "apply rejected");
   }
+  return 1;
+}
+
+// 非规范形改写表装载（2026-12-08）：第 1 参 = 文件绝对路径（空 = 清空）。
+// 与词典推导解耦——无词典/未换表的方案（luna 类）也要改写。
+int lua_set_rewrites(lua_State *L) {
+  const char *path = luaL_optstring(L, 1, "");
+  std::vector<std::pair<std::string, std::string>> rw;
+  bool loaded = false;
+  if (path && path[0])
+    loaded = rime_llm_dict_lex::LoadRewriteTable(path, &rw);
+  rime_llm_beam::Beam::Instance().SetRewrites(rw);
+  char buf[256];
+  snprintf(buf, sizeof(buf), "rewrites=%zu src=%s", rw.size(),
+           (loaded ? (path ? path : "file") : "none"));
+  lua_pushstring(L, buf);
   return 1;
 }
 }  // namespace
@@ -3929,6 +3964,10 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     // 方案词典自动读音推导（2026-12-04）：带调/方言/形码首键自动换表
     lua_pushcfunction(L, lua_dict_lex);
     lua_setfield(L, -2, "dict_lex");
+
+    // 非规范形改写表（2026-12-08）：与词典推导解耦，按方案一次性装载
+    lua_pushcfunction(L, lua_set_rewrites);
+    lua_setfield(L, -2, "set_rewrites");
 
     // 目录确保（2026-11-21）：llm_rerank 子目录收纳记录文件，lua 侧
     // 迁移/首写前调用（rime-lua 无 mkdir）

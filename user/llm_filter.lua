@@ -737,6 +737,25 @@ function _G.llm_async_cancel()
     end
 end
 
+-- ═══ 实时调试行广播（2026-11-10）═══
+-- debug_fusion 开时把行协议（V/L/C/S/E/R，| 分隔）经 DLL 的命名管道
+-- \\.\pipe\rime_llm_live 推给外部查看器（本仓库 debug\llm_debug_view.ps1）。
+-- 协议两端（lua/C++/查看器）以 DLL 注释与查看器头部注释为准。
+-- 旧 DLL 无 live_write 时静默跳过（向后兼容）；查看器未连接时 DLL 侧
+-- 一次空遍历即返回。自由文本字段（input/ctx/word/reason）先过 live_esc。
+-- **必须定义在 dict_lex_apply（下方）之前**：该函数在 debug_fusion 开时用
+-- 到它们（2026-12-08 修：此前定义在 dict_lex_apply 之后 → 解析成 nil 全局，
+-- 一开诊断日志 + 整句词典推导就抛 attempt to call a nil value）。
+local function live_esc(s)
+    return (tostring(s or "")):gsub("|", "｜"):gsub("\n", " ")
+end
+
+local function live(line)
+    if not (cfg.debug_fusion and llm and llm.live_write) then return end
+    local ok = pcall(llm.live_write, line)
+    if not ok then llm.live_write = nil end  -- 接口异常则本会话不再尝试
+end
+
 -- ── 方案词典自动读音推导（2026-12-04，与源码版 apply_dict_lex 同构）──
 -- 带调拼音 / 方言拼音 / 固定码形码方案：整句模式首键从方案 script_translator
 -- 词典（<dict>.dict.yaml）自动推导 beam 读音表换上，方案使用者零配置；
@@ -759,25 +778,66 @@ local function dict_lex_file(dict_name)
     return nil
 end
 
+-- 方案无关资源查找（2026-12-08，与源码版 llm_asset_path 同序）：
+--   <user>/<方案>/ → <user>/rime_llm/ → <shared>/rime_llm/
+-- 用于 sentence_bias.tsv（读音先验）与 sentence_rewrites.tsv（非规范形改写）。
+local function asset_file(name)
+    local d = rerank_dir()
+    if d then
+        local f = io.open(d .. "\\" .. name, "rb")
+        if f then f:close() return d .. "\\" .. name end
+    end
+    local ud = llm_user_dir()
+    if ud and ud ~= "" then
+        local f = io.open(ud .. "\\rime_llm\\" .. name, "rb")
+        if f then f:close() return ud .. "\\rime_llm\\" .. name end
+    end
+    local ok, sd = pcall(function() return rime_api.get_shared_data_dir() end)
+    if ok and type(sd) == "string" and sd ~= "" then
+        local f = io.open(sd .. "\\rime_llm\\" .. name, "rb")
+        if f then f:close() return sd .. "\\rime_llm\\" .. name end
+    end
+    return nil
+end
+
 -- 返回 true = 已处理过（成功或明确跳过）；false = 本键跳过（路径不可得）
 local function dict_lex_apply(cfg)
     if not (llm and llm.dict_lex) then return true end
+    -- 模型未就绪（加载中）：不落 memo，下一键重试——否则 SetRewrites /
+    -- 换表落在 Beam 未 Init 的进程态上会永久丢（2026-12-08）。
+    if llm.is_ready and not llm.is_ready() then return true end
     local sig = schema_safe(_G.llm_schema_id) .. "\x1f" ..
                 tostring(cfg.dict_name or "") ..
                 (cfg.xingma and "|x" or "|p")
     if _G.llm_dict_lex_done == sig then return true end
     _G.llm_dict_lex_done = sig  -- 占位（成败都不重试，防每键风暴）
+    -- 非规范形改写表（2026-12-08）：全拼/带调/方言共用；形码不装（码由
+    -- 字形派生，繁简字形码不同，无普通话异形词问题）。与词典推导解耦——
+    -- luna 类（保持编译期表）也生效。
+    if llm.set_rewrites then
+        local rw_path = cfg.xingma and nil or asset_file("sentence_rewrites.tsv")
+        local okr, statr = pcall(llm.set_rewrites, rw_path or "")
+        if cfg.debug_fusion then
+            local m = okr and tostring(statr) or ("set_rewrites error: " ..
+                                                  tostring(statr))
+            live("X|scope=set_rewrites|msg=" .. live_esc(m:sub(1, 160)))
+        end
+    end
     local dict_path = dict_lex_file(cfg.dict_name)
     if not dict_path then return true end
     local dir = rerank_dir()
     if dir then dir_ensure2(dir) end
     local cache_path = (dir or rerank_root() or llm_user_dir()) ..
                        "\\beam_lex.bin"
+    -- 读音先验（2026-12-08）：sentence_bias.tsv（C 字/读音、W 词/码）。
+    local bias_path = asset_file("sentence_bias.tsv") or ""
     local ok, stat = pcall(llm.dict_lex, dict_path, cache_path,
-                           cfg.xingma and true or false)
+                           cfg.xingma and true or false, bias_path)
     local msg = ok and tostring(stat) or "dict_lex error: " .. tostring(stat)
     if cfg.debug_fusion then
         live("X|scope=dict_lex|msg=" .. live_esc(msg:sub(1, 200)))
+        live("X|scope=bias_src|msg=" .. live_esc((bias_path ~= "" and
+             bias_path or "none"):sub(-80)))
     end
     return true
 end
@@ -814,15 +874,9 @@ end
 -- 协议两端（lua/C++/查看器）以 DLL 注释与查看器头部注释为准。
 -- 旧 DLL 无 live_write 时静默跳过（向后兼容）；查看器未连接时 DLL 侧
 -- 一次空遍历即返回。自由文本字段（input/ctx/word/reason）先过 live_esc。
-local function live_esc(s)
-    return (tostring(s or "")):gsub("|", "｜"):gsub("\n", " ")
-end
-
-local function live(line)
-    if not (cfg.debug_fusion and llm and llm.live_write) then return end
-    local ok = pcall(llm.live_write, line)
-    if not ok then llm.live_write = nil end  -- 接口异常则本会话不再尝试
-end
+-- 注：本块必须定义在 dict_lex_apply（上方）之前——否则该函数里的
+-- live/live_esc 解析成 nil 全局（2026-12-08 修：debug_fusion 开即崩）。
+-- 定义已上移到 dict_lex_apply 之前，见上。
 
 local function live_fmt3(v)
     if v == nil or v ~= v then return "" end

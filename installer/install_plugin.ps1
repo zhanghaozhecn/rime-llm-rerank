@@ -695,6 +695,22 @@ function Copy-FilesPluginAction($Log) {
       & $Log ("  + viewer\" + $f)
     }
   }
+  # 方案无关资源（2026-12-08）：整句读音先验 + 异形词改写表。落 Rime 用户
+  # 目录 rime_llm\（与源码版 llm_asset_path 的 user/rime_llm 同序）。**只在
+  # 缺失时播种**——这两张表用户可直接编辑，升级不得覆盖用户改动。
+  $dataSrc = Join-Path (Split-Path $PSScriptRoot -Parent) "data\rime_llm"
+  if (Test-Path $dataSrc) {
+    $dataDir = Join-Path $RIME_USER "rime_llm"
+    if (-not (Test-Path $dataDir)) { New-Item -ItemType Directory -Path $dataDir -Force | Out-Null }
+    foreach ($f in @("sentence_bias.tsv", "sentence_rewrites.tsv")) {
+      $s = Join-Path $dataSrc $f
+      $d = Join-Path $dataDir $f
+      if ((Test-Path $s) -and -not (Test-Path $d)) {
+        Copy-Item $s $d -Force
+        & $Log ("  + rime_llm\" + $f + "（播种）")
+      }
+    }
+  }
   & $Log "[3/3] 启动服务"
   Start-WeaselService $installDir $Log
   & $Log "完成。"

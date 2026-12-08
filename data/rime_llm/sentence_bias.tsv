@@ -1,0 +1,3697 @@
+# sentence_bias.tsv — 多音字词偏置表（可直接编辑）
+# C<TAB>字<TAB>读音<TAB>分值：单字 token 先验（ln P(读音|字)，负数=降权）
+# W<TAB>词<TAB>空格码<TAB>分值：多字 token 先验（词级优先，不叠字级）
+# 与输入编码相关（带调方案声调由输入显式给出，取值应按方案标定）。
+# 生效：改完删除 beam_lex.bin 并重启 WeaselServer（缓存含本表签名）。
+C	的	di1	-12.0
+C	的	di2	-12.0
+C	的	di4	-12.0
+C	了	le5	-0.0064
+C	了	liao3	-5.0515
+C	和	he2	-0.0506
+C	和	he4	-7.2644
+C	和	hu2	-7.6009
+C	和	huo2	-7.6009
+C	和	huo4	-3.0449
+C	和	huo5	-12.0
+C	一	heng2	-12.0
+C	这	zhei4	-12.0
+C	有	you4	-12.0
+C	地	de5	-12.0
+C	着	zhe5	-0.0335
+C	着	zhao1	-8.5172
+C	着	zhao2	-5.5728
+C	着	zhuo2	-3.5439
+C	中	zhong1	-0.0407
+C	中	zhong4	-3.2214
+C	上	shang3	-12.0
+C	说	shui4	-12.0
+C	说	yue4	-12.0
+C	都	dou1	-0.0095
+C	都	du1	-4.6565
+C	个	ge3	-12.0
+C	种	zhong3	-0.042
+C	种	zhong4	-3.1917
+C	种	chong2	-12.0
+C	把	ba4	-9.2103
+C	为	wei2	-0.2126
+C	为	wei4	-1.6529
+C	与	yu2	-12.0
+C	与	yu4	-12.0
+C	还	hai2	-0.0181
+C	还	huan2	-4.023
+C	大	dai4	-12.0
+C	得	dei3	-3.3581
+C	得	de5	-12.0
+C	那	nei4	-12.0
+C	那	na3	-12.0
+C	那	ne4	-12.0
+C	看	kan1	-6.9078
+C	会	kuai4	-12.0
+C	好	hao3	-0.0583
+C	好	hao4	-2.8717
+C	可	ke4	-12.0
+C	给	gei3	-0.0364
+C	给	ji3	-3.3326
+C	其	ji1	-12.0
+C	并	bing1	-12.0
+C	只	zhi3	-0.2105
+C	只	zhi1	-1.6618
+C	将	jiang1	-0.0103
+C	将	jiang4	-4.5854
+C	将	qiang1	-12.0
+C	更	geng4	-0.0412
+C	更	geng1	-3.2089
+C	当	dang1	-0.0197
+C	当	dang4	-3.9373
+C	们	men2	-12.0
+C	吧	ba5	-0.0557
+C	吧	ba1	-2.9151
+C	同	tong4	-12.0
+C	吗	ma2	-12.0
+C	吗	ma3	-12.0
+C	长	chang2	-0.4641
+C	长	zhang3	-0.9907
+C	作	zuo1	-12.0
+C	没	mei2	-0.0164
+C	没	mo4	-4.1166
+C	家	jie5	-12.0
+C	见	xian4	-12.0
+C	呀	ya5	-0.0945
+C	呀	ya1	-2.4057
+C	正	zheng1	-12.0
+C	打	da2	-6.0748
+C	应	ying1	-0.0803
+C	应	ying4	-2.5614
+C	无	mo2	-12.0
+C	谁	shui2	-12.0
+C	啊	a5	-0.1209
+C	啊	a1	-5.3185
+C	啊	a2	-8.1117
+C	啊	a4	-2.2266
+C	啊	a3	-7.1309
+C	分	fen1	-0.0507
+C	分	fen4	-3.0078
+C	间	jian1	-0.0527
+C	间	jian4	-2.9701
+C	曾	ceng2	-0.0163
+C	曾	zeng1	-4.1227
+C	写	xie4	-12.0
+C	少	shao3	-0.0707
+C	少	shao4	-2.6838
+C	句	gou1	-12.0
+C	数	shu3	-1.5498
+C	数	shu4	-0.2386
+C	数	shuo4	-12.0
+C	便	pian2	-12.0
+C	干	gan4	-0.5133
+C	干	gan1	-0.9125
+C	占	zhan4	-0.0136
+C	占	zhan1	-4.3051
+C	处	chu4	-0.0638
+C	处	chu3	-2.7839
+C	经	jing4	-12.0
+C	量	liang4	-0.1251
+C	量	liang2	-2.1405
+C	场	chang2	-7.6009
+C	哪	na3	-0.0295
+C	哪	na5	-3.537
+C	哪	ne2	-12.0
+C	哪	nei3	-12.0
+C	哪	nai3	-12.0
+C	强	jiang4	-12.0
+C	强	qiang3	-5.3817
+C	难	nan2	-0.0773
+C	难	nan4	-2.5983
+C	行	xing2	-0.0551
+C	行	hang2	-2.9262
+C	行	hang4	-12.0
+C	行	heng2	-12.0
+C	倒	dao3	-0.4684
+C	倒	dao4	-0.9835
+C	别	bie4	-6.9078
+C	重	zhong4	-0.5539
+C	重	chong2	-0.855
+C	万	mo4	-12.0
+C	红	gong1	-12.0
+C	跑	pao2	-12.0
+C	化	hua1	-12.0
+C	体	ti1	-12.0
+C	据	ju1	-12.0
+C	发	fa1	-0.0933
+C	发	fa4	-2.418
+C	王	wang4	-12.0
+C	派	pa1	-12.0
+C	论	lun2	-12.0
+C	若	re3	-12.0
+C	仅	jin4	-12.0
+C	厂	an1	-12.0
+C	拉	la1	-0.1054
+C	拉	la2	-2.3026
+C	拉	la3	-12.0
+C	拉	la4	-12.0
+C	啦	la5	-0.1177
+C	啦	la1	-2.1982
+C	底	de5	-12.0
+C	期	ji1	-12.0
+C	角	jiao3	-0.2779
+C	角	jue2	-1.4163
+C	称	cheng4	-12.0
+C	朝	chao2	-0.0929
+C	朝	zhao1	-2.4225
+C	转	zhuan3	-0.1828
+C	转	zhuan4	-1.7892
+C	哩	li1	-12.0
+C	哩	li3	-12.0
+C	差	cha4	-0.4766
+C	差	cha1	-1.1609
+C	差	chai1	-2.7196
+C	差	ci1	-12.0
+C	差	chai4	-12.0
+C	脚	jue2	-12.0
+C	片	pian1	-12.0
+C	车	ju1	-7.2644
+C	烟	yin1	-12.0
+C	台	tai1	-12.0
+C	喝	he1	-0.0129
+C	喝	he4	-4.3583
+C	单	chan2	-12.0
+C	令	ling2	-12.0
+C	率	lv4	-0.6929
+C	率	shuai4	-0.6933
+C	呵	a1	-12.0
+C	呵	a2	-12.0
+C	呵	a3	-12.0
+C	呵	a4	-12.0
+C	呵	a5	-12.0
+C	呵	ke1	-12.0
+C	且	ju1	-12.0
+C	服	fu4	-5.684
+C	弄	nong4	-0.0551
+C	弄	long4	-2.9262
+C	落	luo4	-0.125
+C	落	la4	-2.3026
+C	落	lao4	-4.0456
+C	落	luo1	-12.0
+C	系	xi4	-0.049
+C	系	ji4	-3.0407
+C	节	jie1	-12.0
+C	嘛	ma5	-0.3133
+C	嘛	ma2	-1.313
+C	南	na1	-12.0
+C	般	bo1	-12.0
+C	般	pan2	-12.0
+C	读	dou4	-12.0
+C	背	bei4	-0.0755
+C	背	bei1	-2.6214
+C	教	jiao4	-0.4397
+C	教	jiao1	-1.0334
+C	合	ge3	-12.0
+C	叶	xie2	-12.0
+C	供	gong1	-0.5442
+C	供	gong4	-0.8682
+C	咱	za2	-12.0
+C	咱	zan5	-12.0
+C	戏	hu1	-12.0
+C	石	shi2	-0.032
+C	石	dan4	-3.4578
+C	尽	jin4	-0.0235
+C	尽	jin3	-3.7636
+C	血	xue4	-0.0455
+C	血	xie3	-3.1123
+C	压	ya4	-12.0
+C	卷	juan3	-1.959
+C	卷	juan4	-0.152
+C	传	chuan2	-0.8153
+C	传	zhuan4	-0.5843
+C	色	shai3	-12.0
+C	待	dai4	-0.0235
+C	待	dai1	-3.7636
+C	雨	yu4	-12.0
+C	抢	qiang1	-12.0
+C	假	jia3	-0.0388
+C	假	jia4	-3.2675
+C	空	kong1	-0.0369
+C	空	kong4	-3.3187
+C	圈	quan1	-0.0105
+C	圈	juan1	-5.0056
+C	圈	juan4	-5.5994
+C	么	ma5	-12.0
+C	么	yao1	-12.0
+C	语	yu4	-12.0
+C	冲	chong1	-0.0276
+C	冲	chong4	-3.6045
+C	食	si4	-12.0
+C	食	yi4	-12.0
+C	氏	zhi1	-12.0
+C	稍	shao4	-12.0
+C	通	tong1	-0.0441
+C	通	tong4	-3.1442
+C	员	yun2	-12.0
+C	觉	jue2	-0.08
+C	觉	jiao4	-2.5652
+C	藏	cang2	-0.4918
+C	藏	zang4	-0.9455
+C	散	san4	-0.1966
+C	散	san3	-1.7232
+C	核	hu2	-12.0
+C	广	an1	-12.0
+C	价	jie4	-12.0
+C	价	jie5	-12.0
+C	薄	bo2	-1.4431
+C	薄	bao2	-0.2694
+C	薄	bo4	-12.0
+C	顿	du2	-12.0
+C	尺	che3	-12.0
+C	鸟	diao3	-12.0
+C	横	heng2	-0.0078
+C	横	heng4	-4.8536
+C	调	tiao2	-1.9038
+C	调	diao4	-0.1613
+C	唉	ai4	-1.9647
+C	唉	ai1	-0.1511
+C	乐	le4	-0.4266
+C	乐	yue4	-1.0576
+C	乐	lao4	-12.0
+C	绿	lu4	-12.0
+C	亲	qing4	-12.0
+C	挑	tiao1	-0.032
+C	挑	tiao3	-3.4578
+C	似	shi4	-12.0
+C	吓	he4	-5.684
+C	观	guan1	-0.0465
+C	观	guan4	-3.0922
+C	乘	sheng4	-12.0
+C	夹	jia2	-12.0
+C	夹	ga1	-12.0
+C	结	jie2	-0.0249
+C	结	jie1	-3.705
+C	衣	yi4	-12.0
+C	累	lei4	-0.2231
+C	累	lei3	-1.6094
+C	累	lei2	-12.0
+C	采	cai4	-12.0
+C	哼	heng5	-12.0
+C	钻	zuan1	-0.6888
+C	钻	zuan4	-0.6976
+C	切	qie1	-0.1703
+C	切	qie4	-1.8541
+C	猫	mao2	-12.0
+C	汗	han2	-12.0
+C	妻	qi4	-12.0
+C	提	di1	-12.0
+C	曲	qu1	-2.3086
+C	曲	qu3	-0.1047
+C	骨	gu1	-12.0
+C	浅	jian1	-12.0
+C	劲	jin4	-0.3534
+C	劲	jing4	-1.2117
+C	胜	sheng1	-12.0
+C	盛	cheng2	-1.7361
+C	盛	sheng4	-0.1938
+C	露	lu4	-0.1342
+C	露	lou4	-2.0747
+C	载	zai4	-0.6929
+C	载	zai3	-0.6933
+C	相	xiang1	-0.2284
+C	相	xiang4	-1.5887
+C	冒	mo4	-12.0
+C	答	da1	-12.0
+C	恶	e4	-0.0548
+C	恶	wu4	-2.9337
+C	恶	e3	-12.0
+C	恶	wu1	-12.0
+C	折	zhe2	-0.6757
+C	折	she2	-0.7107
+C	折	zhe1	-12.0
+C	轴	zhou4	-12.0
+C	遂	sui2	-12.0
+C	哦	o4	-0.0095
+C	哦	o2	-4.6356
+C	哦	e2	-12.0
+C	齐	ji4	-12.0
+C	担	dan1	-0.1344
+C	担	dan4	-2.0731
+C	担	dan3	-12.0
+C	洞	tong2	-12.0
+C	泡	pao4	-0.0551
+C	泡	pao1	-2.9262
+C	铺	pu1	-0.3186
+C	铺	pu4	-1.299
+C	丁	zheng1	-12.0
+C	侧	ze4	-12.0
+C	侧	zhai1	-12.0
+C	谷	yu4	-12.0
+C	格	ge1	-12.0
+C	哇	wa5	-0.9434
+C	哇	wa1	-0.4931
+C	哟	yo1	-1.674
+C	哟	yo5	-0.2076
+C	俩	liang3	-12.0
+C	胖	pan2	-12.0
+C	混	hun2	-12.0
+C	吐	tu3	-0.3874
+C	吐	tu4	-1.1357
+C	校	xiao4	-0.0423
+C	校	jiao4	-3.1845
+C	夫	fu2	-12.0
+C	磨	mo2	-0.325
+C	磨	mo4	-1.2819
+C	抹	mo3	-0.0854
+C	抹	ma1	-12.0
+C	抹	mo4	-2.5023
+C	嗯	eng4	-0.0732
+C	嗯	en4	-12.0
+C	嗯	en2	-12.0
+C	嗯	eng2	-2.8753
+C	嗯	en3	-12.0
+C	嗯	eng3	-4.2687
+C	症	zheng1	-12.0
+C	甚	shen2	-12.0
+C	踏	ta1	-12.0
+C	汤	shang1	-12.0
+C	蛇	yi2	-12.0
+C	划	hua2	-2.1499
+C	划	hua4	-0.1239
+C	陆	lu4	-0.0138
+C	陆	liu4	-4.2904
+C	扎	zha1	-0.0108
+C	扎	za1	-4.5469
+C	扎	zha2	-12.0
+C	埋	man2	-12.0
+C	弹	dan4	-0.3801
+C	弹	tan2	-1.1514
+C	挨	ai1	-1.1891
+C	挨	ai2	-0.3631
+C	扇	shan4	-0.0633
+C	扇	shan1	-2.792
+C	阿	a5	-12.0
+C	扫	sao4	-12.0
+C	著	zhuo2	-12.0
+C	著	zhe5	-12.0
+C	畜	chu4	-0.0585
+C	畜	xu4	-2.8682
+C	壳	qiao4	-12.0
+C	缝	feng4	-0.2365
+C	缝	feng2	-1.5578
+C	华	hua1	-12.0
+C	思	sai1	-12.0
+C	术	zhu2	-12.0
+C	降	jiang4	-0.4316
+C	降	xiang2	-1.0484
+C	缩	su4	-12.0
+C	嚷	rang1	-12.0
+C	冯	ping2	-12.0
+C	奇	qi2	-0.1571
+C	奇	ji1	-1.9283
+C	塞	sai1	-0.0943
+C	塞	sai4	-2.4079
+C	塞	se4	-12.0
+C	兴	xing4	-2.4259
+C	兴	xing1	-0.0926
+C	解	jie4	-12.0
+C	育	yo1	-12.0
+C	撒	sa3	-0.6933
+C	撒	sa1	-12.0
+C	佛	fu2	-12.0
+C	吵	chao1	-12.0
+C	幢	chuang2	-12.0
+C	脏	zang4	-12.0
+C	创	chuang4	-0.0355
+C	创	chuang1	-3.3553
+C	奔	ben1	-0.5619
+C	奔	ben4	-0.8442
+C	饮	yin4	-12.0
+C	臭	xiu4	-12.0
+C	哈	ha4	-12.0
+C	脉	mo4	-12.0
+C	咳	ke2	-0.0147
+C	咳	hai1	-4.2267
+C	杆	gan1	-0.3827
+C	杆	gan3	-1.1457
+C	溜	liu1	-0.3452
+C	溜	liu4	-1.2313
+C	否	pi3	-12.0
+C	呐	na4	-0.636
+C	呐	na5	-0.7537
+C	呐	ne4	-12.0
+C	呐	ne5	-12.0
+C	伯	bai3	-12.0
+C	蒙	meng2	-0.4625
+C	蒙	meng1	-2.9957
+C	蒙	meng3	-1.1385
+C	嘿	mo4	-12.0
+C	唔	en2	-12.0
+C	唔	wu2	-12.0
+C	拜	bai2	-12.0
+C	炸	zha4	-0.4337
+C	炸	zha2	-1.0444
+C	渐	jian1	-12.0
+C	咽	yan1	-0.0633
+C	咽	yan4	-2.7936
+C	咽	ye4	-12.0
+C	咧	lie3	-0.7941
+C	咧	lie1	-12.0
+C	咧	lie5	-0.6017
+C	邪	ye2	-12.0
+C	臂	bei5	-12.0
+C	扁	pian1	-12.0
+C	卡	ka3	-0.4627
+C	卡	qia3	-0.9932
+C	铅	yan2	-12.0
+C	沈	chen2	-12.0
+C	晃	huang4	-0.0101
+C	晃	huang3	-4.6052
+C	颈	geng3	-12.0
+C	摩	ma1	-12.0
+C	涨	zhang3	-0.0151
+C	涨	zhang4	-4.1997
+C	咋	ze2	-12.0
+C	咋	zha1	-12.0
+C	舍	she3	-0.8005
+C	舍	she4	-0.5962
+C	挣	zheng1	-12.0
+C	拾	she4	-12.0
+C	闷	men1	-1.5955
+C	闷	men4	-0.2266
+C	纹	wen4	-12.0
+C	络	lao4	-12.0
+C	钉	ding1	-0.6679
+C	钉	ding4	-0.7191
+C	搁	ge2	-12.0
+C	兹	ci2	-12.0
+C	掏	tao2	-12.0
+C	嗨	hei1	-12.0
+C	罢	ba5	-12.0
+C	鲜	xian1	-0.1109
+C	鲜	xian3	-2.2538
+C	砌	qie4	-12.0
+C	囊	nang1	-12.0
+C	哄	hong1	-12.0
+C	哄	hong4	-12.0
+C	迫	pai3	-12.0
+C	挡	dang4	-12.0
+C	识	zhi4	-12.0
+C	嵌	kan4	-12.0
+C	拧	ning3	-0.0183
+C	拧	ning2	-4.0118
+C	拧	ning4	-12.0
+C	谜	mei4	-12.0
+C	扒	ba1	-0.9824
+C	扒	pa2	-0.469
+C	遗	wei4	-12.0
+C	嚼	jue2	-12.0
+C	嚼	jiao4	-12.0
+C	呗	bai4	-12.0
+C	陶	yao2	-12.0
+C	趟	tang1	-12.0
+C	荷	he4	-2.1594
+C	荷	he2	-0.1226
+C	淋	lin2	-0.0365
+C	淋	lin4	-3.3298
+C	蹬	deng4	-12.0
+C	叉	cha1	-0.1789
+C	叉	cha2	-12.0
+C	叉	cha3	-12.0
+C	叉	cha4	-1.8091
+C	浆	jiang4	-12.0
+C	屏	bing1	-12.0
+C	斗	dou4	-0.3623
+C	斗	dou3	-1.1911
+C	搂	lou3	-0.0654
+C	搂	lou1	-2.7599
+C	仇	qiu2	-12.0
+C	模	mo2	-0.1133
+C	模	mu2	-2.234
+C	宿	su4	-0.2101
+C	宿	xiu3	-4.1289
+C	宿	xiu4	-1.7522
+C	笼	long3	-12.0
+C	削	xue1	-0.2852
+C	削	xiao1	-1.3939
+C	糊	hu2	-0.2037
+C	糊	hu4	-1.7384
+C	糊	hu1	-4.7677
+C	宁	ning2	-0.2612
+C	宁	ning4	-1.4701
+C	剥	bo1	-2.6593
+C	剥	bao1	-0.0726
+C	喽	lou2	-12.0
+C	倘	chang2	-12.0
+C	爪	zhua3	-3.3242
+C	爪	zhao3	-0.0367
+C	禁	jin4	-0.0059
+C	禁	jin1	-5.1328
+C	虾	ha2	-12.0
+C	刨	pao2	-0.572
+C	刨	bao4	-0.831
+C	衰	cui1	-12.0
+C	粥	yu4	-12.0
+C	呃	e4	-0.0134
+C	呃	e5	-4.32
+C	椅	yi1	-12.0
+C	委	wei1	-12.0
+C	估	gu4	-12.0
+C	侯	hou4	-12.0
+C	晕	yun1	-0.6438
+C	晕	yun4	-0.7451
+C	膀	pang2	-12.0
+C	膀	bang4	-12.0
+C	肖	xiao4	-2.581
+C	肖	xiao1	-0.0787
+C	缴	zhuo2	-12.0
+C	雅	ya1	-12.0
+C	肚	du4	-0.1687
+C	肚	du3	-1.863
+C	屯	zhun1	-12.0
+C	捂	wu2	-12.0
+C	岗	gang3	-0.6929
+C	岗	gang1	-0.6933
+C	岗	gang4	-12.0
+C	柜	ju3	-12.0
+C	哑	ya1	-12.0
+C	殖	shi5	-12.0
+C	栖	xi1	-12.0
+C	撇	pie3	-0.1564
+C	撇	pie1	-1.9324
+C	驮	duo4	-12.0
+C	眯	mi1	-0.1054
+C	眯	mi2	-2.3026
+C	於	wu1	-12.0
+C	参	can1	-0.112
+C	参	shen1	-2.2443
+C	参	cen1	-12.0
+C	剿	chao1	-12.0
+C	拽	ye4	-12.0
+C	丧	sang4	-0.4892
+C	丧	sang1	-0.9496
+C	翘	qiao4	-0.0285
+C	翘	qiao2	-3.572
+C	蜡	zha4	-12.0
+C	燕	yan4	-1.1619
+C	燕	yan1	-0.3753
+C	扳	pan1	-12.0
+C	嗳	ai4	-0.1625
+C	嗳	ai1	-2.3026
+C	嗳	ai3	-2.9957
+C	颤	zhan4	-12.0
+C	禅	shan4	-12.0
+C	乌	wu4	-12.0
+C	丽	li2	-12.0
+C	暴	pu4	-12.0
+C	啰	luo1	-12.0
+C	啰	luo2	-12.0
+C	卒	cu4	-12.0
+C	癞	la4	-12.0
+C	喏	re3	-12.0
+C	卜	bo5	-12.0
+C	革	ji2	-12.0
+C	佃	tian2	-12.0
+C	掖	ye4	-0.0158
+C	掖	ye1	-4.1541
+C	艾	yi4	-12.0
+C	仔	zai3	-0.0471
+C	仔	zi3	-3.0791
+C	仔	zi1	-12.0
+C	捋	lv3	-0.4946
+C	捋	luo1	-0.9411
+C	涡	guo1	-12.0
+C	漂	piao1	-0.1251
+C	漂	piao3	-2.1405
+C	漂	piao4	-12.0
+C	剌	la4	-0.0503
+C	剌	la2	-3.0139
+C	研	yan4	-12.0
+C	磅	pang2	-12.0
+C	撮	cuo1	-0.3811
+C	撮	zuo3	-1.1492
+C	锯	ju1	-12.0
+C	辟	pi4	-0.2308
+C	辟	bi4	-1.5794
+C	龟	jun1	-12.0
+C	龟	qiu1	-12.0
+C	喔	o1	-0.0157
+C	喔	wo1	-4.1605
+C	呛	qiang4	-0.2787
+C	呛	qiang1	-1.4139
+C	蔓	man4	-12.0
+C	蔓	man2	-12.0
+C	轧	ya4	-0.1625
+C	轧	ga2	-2.3026
+C	轧	zha2	-2.9957
+C	雀	qiao1	-12.0
+C	雀	qiao3	-12.0
+C	绷	beng1	-0.0398
+C	绷	beng3	-3.2442
+C	绷	beng4	-12.0
+C	俞	shu4	-12.0
+C	撩	liao1	-0.6929
+C	撩	liao2	-0.6933
+C	撩	liao4	-12.0
+C	抡	lun2	-12.0
+C	什	shen2	-12.0
+C	悄	qiao1	-12.0
+C	勒	le4	-0.2787
+C	勒	lei1	-1.4139
+C	隆	long1	-12.0
+C	腊	xi1	-12.0
+C	纤	qian4	-12.0
+C	倡	chang1	-12.0
+C	朴	pu3	-0.9221
+C	朴	piao2	-0.6068
+C	朴	po1	-12.0
+C	朴	po4	-2.8612
+C	柏	bo2	-12.0
+C	柏	bo4	-12.0
+C	耶	ye1	-0.6929
+C	耶	ye2	-0.6933
+C	娜	nuo2	-12.0
+C	敦	dui4	-12.0
+C	拓	tuo4	-0.1412
+C	拓	ta4	-2.0272
+C	葛	ge3	-0.1695
+C	葛	ge2	-1.8585
+C	泊	po1	-6.5713
+C	哗	hua2	-0.0106
+C	哗	hua1	-4.5564
+C	契	xie4	-12.0
+C	溃	hui4	-12.0
+C	杠	gang1	-12.0
+C	胳	ga1	-12.0
+C	胳	ge2	-12.0
+C	蚂	ma4	-12.0
+C	蚂	ma1	-12.0
+C	碌	liu4	-12.0
+C	刹	cha4	-0.2005
+C	刹	sha1	-1.7054
+C	榜	bang4	-12.0
+C	榜	peng2	-12.0
+C	煞	sha4	-0.0073
+C	煞	sha1	-4.9199
+C	厦	xia4	-1.8656
+C	厦	sha4	-0.1682
+C	殷	yan1	-12.0
+C	殷	yin3	-12.0
+C	逮	dai3	-0.6886
+C	逮	dai4	-0.6978
+C	吁	yu4	-12.0
+C	仆	pu1	-12.0
+C	巷	hang4	-12.0
+C	嘎	ga2	-12.0
+C	坊	fang2	-3.2914
+C	坊	fang1	-0.0379
+C	咯	lo5	-0.3567
+C	咯	ge1	-1.6094
+C	咯	ka3	-2.3026
+C	咯	luo4	-12.0
+C	嘲	zhao1	-12.0
+C	吱	zhi1	-0.1054
+C	吱	zi1	-2.3026
+C	埔	bu4	-12.0
+C	匙	shi5	-12.0
+C	裳	shang5	-12.0
+C	杉	sha1	-12.0
+C	椎	chui2	-12.0
+C	佣	yong1	-0.0654
+C	佣	yong4	-2.7599
+C	莎	suo1	-12.0
+C	苔	tai1	-12.0
+C	咖	ga1	-12.0
+C	芯	xin4	-12.0
+C	豁	hua2	-12.0
+C	稽	qi3	-12.0
+C	伽	ga1	-12.0
+C	伽	qie2	-12.0
+C	茄	jia1	-12.0
+C	叨	tao1	-12.0
+C	叨	dao2	-12.0
+C	喳	cha1	-12.0
+C	怔	zheng1	-12.0
+C	尉	yu4	-12.0
+C	棱	ling2	-12.0
+C	棱	leng1	-12.0
+C	姥	mu3	-12.0
+C	喇	la1	-12.0
+C	喇	la2	-12.0
+C	矫	jiao2	-12.0
+C	琢	zuo2	-12.0
+C	吭	hang2	-12.0
+C	瘩	da2	-12.0
+C	钥	yao4	-12.0
+C	蛤	ha2	-2.9957
+C	蛤	ge2	-0.0513
+C	氓	mang2	-12.0
+C	揣	chuai4	-12.0
+C	馏	liu2	-0.0308
+C	馏	liu4	-3.4966
+C	帖	tie1	-1.8971
+C	帖	tie3	-0.5108
+C	帖	tie4	-1.3863
+C	堕	hui1	-12.0
+C	瀑	bao4	-12.0
+C	蕉	qiao2	-12.0
+C	脯	pu2	-12.0
+C	咀	zui3	-12.0
+C	掺	can4	-12.0
+C	掺	shan3	-12.0
+C	嚣	ao2	-12.0
+C	蛾	yi3	-12.0
+C	嘀	di2	-12.0
+C	徊	hui2	-12.0
+C	烙	luo4	-12.0
+C	呱	gu1	-12.0
+C	呱	gua3	-12.0
+C	疟	yao4	-12.0
+C	唠	lao2	-12.0
+C	倔	jue2	-12.0
+C	兀	wu1	-12.0
+C	瘪	bie1	-12.0
+C	侗	tong2	-12.0
+C	侗	tong3	-12.0
+C	栅	shan1	-12.0
+C	嗒	ta4	-12.0
+C	肋	le1	-12.0
+C	纶	guan1	-12.0
+C	坷	ke1	-12.0
+C	溺	niao4	-12.0
+C	伺	ci4	-12.0
+C	浒	xu3	-12.0
+C	峙	shi4	-12.0
+C	沌	zhuan4	-12.0
+C	靡	mi2	-0.2624
+C	靡	mi3	-1.4662
+C	褪	tui4	-0.0684
+C	褪	tun4	-2.7166
+C	楞	leng4	-12.0
+C	桔	jie2	-12.0
+C	簸	bo4	-12.0
+C	唬	xia4	-12.0
+C	拗	niu4	-0.0844
+C	拗	ao3	-2.9565
+C	拗	ao4	-3.5439
+C	辗	nian3	-12.0
+C	蚌	beng4	-12.0
+C	蕃	fan1	-12.0
+C	蕃	fan2	-12.0
+C	垛	duo4	-0.0619
+C	垛	duo3	-2.8134
+C	戌	qu5	-12.0
+C	踉	liang2	-12.0
+C	龈	ken3	-12.0
+C	柚	you2	-12.0
+C	擂	lei4	-0.5948
+C	擂	lei2	-0.8023
+C	曝	pu4	-0.1426
+C	曝	bao4	-2.0182
+C	沮	ju4	-12.0
+C	燎	liao2	-0.094
+C	燎	liao3	-2.4113
+C	僮	tong2	-0.023
+C	僮	zhuang4	-3.7854
+C	矜	guan1	-12.0
+C	矜	qin2	-12.0
+C	攒	zan3	-0.5108
+C	攒	cuan2	-0.9163
+C	荤	xun1	-12.0
+C	槛	kan3	-0.3079
+C	槛	jian4	-1.328
+C	焘	dao4	-12.0
+C	槟	bin1	-12.0
+C	耙	pa2	-0.0075
+C	耙	ba4	-4.8929
+C	沓	ta4	-0.1023
+C	沓	da2	-2.331
+C	媛	yuan2	-0.0985
+C	媛	yuan4	-2.3666
+C	觑	qu1	-2.9957
+C	觑	qu4	-0.0513
+C	掸	dan3	-0.2231
+C	掸	shan4	-1.6094
+C	侥	yao2	-12.0
+C	圩	wei2	-0.3166
+C	圩	xu1	-1.3042
+C	腌	a1	-12.0
+C	褚	zhu3	-12.0
+C	缪	miu4	-1.2609
+C	缪	miao4	-0.3332
+C	缪	mou2	-12.0
+C	匮	gui4	-12.0
+C	咔	ka3	-12.0
+C	鞅	yang4	-12.0
+C	俟	qi2	-12.0
+C	铣	xian3	-12.0
+C	彷	fang3	-12.0
+C	亟	qi4	-12.0
+C	裨	pi2	-0.254
+C	裨	bi4	-1.4948
+C	挝	wo1	-0.1431
+C	挝	zhua1	-2.0152
+C	喋	zha2	-12.0
+C	臊	sao4	-0.1251
+C	臊	sao1	-2.1405
+C	翟	zhai2	-0.1781
+C	翟	di2	-1.8134
+C	潦	lao3	-12.0
+C	轲	ke3	-12.0
+C	蜚	fei3	-12.0
+C	戛	ga1	-12.0
+C	蹊	qi1	-12.0
+C	颏	ke2	-12.0
+C	桧	hui4	-12.0
+C	呷	ga1	-12.0
+C	碴	cha1	-12.0
+C	碴	zha3	-12.0
+C	诘	ji2	-12.0
+C	隽	jun4	-12.0
+C	缥	piao3	-12.0
+C	疸	da5	-12.0
+C	柞	zha4	-12.0
+C	偻	lv3	-12.0
+C	湮	yin1	-12.0
+C	熨	yu4	-12.0
+C	蜇	zhe2	-12.0
+C	趄	ju1	-12.0
+C	阙	que1	-12.0
+C	蛄	gu3	-12.0
+C	崴	wei1	-12.0
+C	荠	qi2	-12.0
+C	孛	bei4	-12.0
+C	迤	yi2	-12.0
+C	徕	lai4	-12.0
+C	茜	qian4	-3.11
+C	茜	xi1	-0.0456
+C	呲	zi1	-12.0
+C	垭	ya4	-12.0
+C	铛	dang1	-2.0152
+C	铛	cheng1	-0.1431
+C	鲑	xie2	-12.0
+C	枸	gou1	-12.0
+C	枸	ju3	-12.0
+C	宕	tan4	-12.0
+C	奘	zang4	-0.6929
+C	奘	zhuang3	-0.6933
+C	蹶	jue3	-12.0
+C	町	ding1	-12.0
+C	浚	xun4	-12.0
+C	忪	zhong1	-12.0
+C	谩	man2	-12.0
+C	栎	yue4	-12.0
+C	颉	jie2	-12.0
+C	忒	te4	-12.0
+C	忒	tei1	-12.0
+C	鹄	hu2	-0.1076
+C	鹄	gu3	-2.2828
+C	噌	cheng1	-12.0
+C	蠡	li2	-12.0
+C	荥	ying2	-12.0
+C	喁	yong2	-12.0
+C	苕	tiao2	-12.0
+C	挲	sa1	-12.0
+C	挲	sha1	-12.0
+C	峒	dong4	-12.0
+C	郗	chi1	-12.0
+C	吡	pi3	-12.0
+C	珲	hun2	-12.0
+C	澹	tan2	-12.0
+C	莞	guan3	-12.0
+C	莞	guan1	-12.0
+C	恫	tong1	-12.0
+C	遛	liu2	-12.0
+C	铤	ting3	-12.0
+C	嗄	sha4	-12.0
+C	莘	xin1	-12.0
+C	沤	ou1	-1.6094
+C	沤	ou4	-0.2231
+C	衩	cha3	-12.0
+C	犍	qian2	-12.0
+C	孱	can4	-12.0
+C	伧	chen5	-12.0
+C	鹘	gu3	-12.0
+C	陂	pi2	-12.0
+C	陂	po1	-12.0
+C	钿	dian4	-0.042
+C	钿	tian2	-3.1917
+C	蓼	lu4	-12.0
+C	骠	biao1	-12.0
+C	贲	bi4	-12.0
+C	菟	tu2	-12.0
+C	貉	hao2	-12.0
+C	窨	xun1	-12.0
+C	酊	ding3	-12.0
+C	呣	mu2	-0.054
+C	呣	mu4	-2.945
+C	繇	yao2	-12.0
+C	繇	zhou4	-12.0
+C	湫	qiu1	-12.0
+C	夯	ben4	-12.0
+C	阚	han3	-12.0
+C	恁	nin2	-12.0
+C	苣	qu3	-12.0
+C	噱	jue2	-12.0
+C	筠	jun1	-12.0
+C	阏	yan1	-12.0
+C	炅	gui4	-1.5583
+C	炅	jiong3	-0.2364
+C	苫	shan1	-0.0445
+C	苫	shan4	-3.135
+C	铍	pi1	-12.0
+C	偈	jie2	-12.0
+C	蠼	jue2	-12.0
+C	圜	yuan2	-12.0
+C	芾	fei4	-12.0
+C	莨	lang4	-12.0
+C	欹	yi1	-12.0
+C	啁	zhao1	-12.0
+C	荨	xun2	-12.0
+C	阆	lang2	-12.0
+C	歙	xi1	-12.0
+C	戆	zhuang4	-12.0
+C	阇	du1	-12.0
+C	娆	rao3	-12.0
+C	糁	san3	-2.0794
+C	糁	shen1	-0.1335
+C	锏	jian4	-12.0
+C	乜	mie1	-0.0336
+C	乜	nie4	-3.4112
+C	圻	yin2	-12.0
+C	钯	pa2	-12.0
+C	犴	an4	-12.0
+C	麇	qun2	-12.0
+C	戗	qiang1	-3.6382
+C	戗	qiang4	-0.0267
+C	焯	zhuo1	-12.0
+C	嘞	le1	-12.0
+C	膻	dan4	-12.0
+C	柁	duo4	-12.0
+C	惝	tang3	-12.0
+C	嘚	de4	-12.0
+C	谌	shen4	-0.3567
+C	谌	chen2	-1.204
+C	峤	jiao4	-12.0
+C	毂	gu1	-12.0
+C	砉	xu1	-12.0
+C	倥	kong1	-12.0
+C	硌	luo4	-12.0
+C	鬲	ge2	-12.0
+C	玢	fen1	-12.0
+C	掴	guo2	-12.0
+C	氐	di3	-12.0
+C	酢	zuo4	-12.0
+C	纥	ge1	-12.0
+C	菹	ju4	-12.0
+C	谯	qiao4	-12.0
+C	镏	liu4	-12.0
+C	粢	zi1	-12.0
+C	宓	mi4	-12.0
+C	裎	cheng3	-12.0
+C	徼	jiao3	-12.0
+C	徼	yao1	-12.0
+C	裼	ti4	-12.0
+C	笮	zuo2	-1.8971
+C	笮	ze2	-0.1625
+C	隗	kui2	-12.0
+C	虺	hui1	-12.0
+C	菀	yu4	-12.0
+C	钭	tou3	-12.0
+C	闶	kang1	-12.0
+C	欸	ei1	-0.2231
+C	欸	ai3	-12.0
+C	欸	ei2	-2.6593
+C	欸	ei3	-3.5066
+C	欸	ei4	-2.3026
+C	欸	ai1	-12.0
+C	诶	ei1	-0.2231
+C	诶	ei2	-2.6593
+C	诶	ei3	-3.5066
+C	诶	ei4	-2.3026
+C	钌	liao4	-12.0
+C	嗌	yi4	-12.0
+C	莩	piao3	-12.0
+C	烊	yang4	-12.0
+C	葑	feng4	-12.0
+C	黾	min3	-12.0
+C	芫	yan2	-12.0
+C	枞	zong1	-12.0
+C	嘏	jia3	-12.0
+C	靓	jing4	-12.0
+C	跞	luo4	-12.0
+C	渑	sheng2	-12.0
+C	饧	tang2	-12.0
+C	杓	shao2	-12.0
+C	訾	zi3	-0.5108
+C	訾	zi1	-0.9163
+C	镫	deng1	-12.0
+C	泺	po1	-12.0
+C	慊	qie4	-12.0
+C	剡	shan4	-12.0
+C	拶	za1	-12.0
+C	钐	shan4	-12.0
+C	镗	tang1	-12.0
+C	觜	zui3	-12.0
+C	絜	xie2	-12.0
+C	尢	wang1	-12.0
+C	绨	ti2	-12.0
+C	樘	cheng1	-12.0
+C	趵	bo1	-12.0
+C	泷	shuang1	-12.0
+C	悝	kui1	-12.0
+C	坻	di3	-12.0
+C	擘	bai1	-12.0
+C	锬	xian1	-12.0
+C	馇	zha5	-12.0
+C	溱	zhen1	-12.0
+C	掊	pou3	-2.5652
+C	掊	pou2	-0.08
+C	镝	di2	-12.0
+C	眄	mian3	-12.0
+C	梃	ting4	-12.0
+C	镪	qiang1	-12.0
+C	骀	dai4	-12.0
+C	郇	huan2	-12.0
+C	浍	kuai4	-12.0
+C	莳	shi2	-12.0
+C	荑	yi2	-12.0
+C	茆	mao2	-12.0
+C	椹	zhen1	-12.0
+C	跂	qi3	-12.0
+C	漯	ta4	-12.0
+C	鲭	zheng1	-12.0
+C	阽	yan2	-12.0
+C	葚	ren4	-12.0
+C	酾	shai1	-12.0
+C	缊	yun1	-12.0
+C	酂	cuan2	-12.0
+C	酂	zan4	-12.0
+C	芘	pi2	-12.0
+C	埤	pi4	-12.0
+C	埏	shan1	-12.0
+C	硙	wei2	-12.0
+C	綮	qing4	-12.0
+C	蓂	mi4	-12.0
+C	瘥	cuo2	-12.0
+C	镡	tan2	-12.0
+C	镡	chan2	-12.0
+C	嘬	chuai4	-12.0
+C	蛸	shao1	-12.0
+C	螣	te4	-12.0
+C	仡	yi4	-12.0
+C	哕	hui4	-12.0
+C	铊	tuo2	-12.0
+C	阘	da2	-12.0
+C	蒡	pang2	-12.0
+C	廑	jin3	-12.0
+C	瘅	dan1	-12.0
+C	栝	kuo4	-12.0
+C	桄	guang1	-12.0
+C	隩	ao4	-12.0
+C	茈	ci2	-12.0
+C	薁	yu4	-12.0
+C	帱	chou2	-0.6929
+C	帱	dao4	-0.6933
+C	缲	sao1	-12.0
+C	艴	fu2	-12.0
+C	佴	er4	-12.0
+C	鲌	ba4	-12.0
+C	镦	dui4	-12.0
+C	穜	zhong3	-12.0
+C	穜	zhong4	-12.0
+C	玟	min2	-12.0
+C	葰	suo3	-12.0
+C	跐	ci3	-0.6929
+C	跐	ci1	-0.6933
+C	蝤	you2	-12.0
+C	蕻	hong2	-12.0
+C	胲	gai3	-12.0
+C	菉	lv4	-12.0
+C	耏	nai4	-12.0
+C	铻	yu3	-12.0
+C	饹	le5	-12.0
+C	垌	tong2	-12.0
+C	耥	tang3	-12.0
+C	蹢	zhi2	-12.0
+C	硿	kong4	-12.0
+C	磏	qian1	-12.0
+C	鲗	zei2	-12.0
+C	酦	fa1	-12.0
+C	虷	gan1	-12.0
+C	蔊	han3	-12.0
+C	萹	bian3	-12.0
+C	豸	zhai4	-12.0
+C	媞	ti2	-12.0
+C	孖	zi1	-1.0648
+C	孖	ma1	-0.4228
+C	嚄	huo4	-12.0
+C	嚄	o3	-12.0
+C	嫚	man4	-12.0
+C	俶	ti4	-12.0
+C	偲	si1	-12.0
+C	崚	ling2	-12.0
+C	滃	weng1	-12.0
+C	玹	xuan2	-0.3023
+C	玹	xian2	-1.3436
+C	玹	xuan4	-12.0
+C	畬	yu2	-0.1027
+C	畬	she1	-2.3269
+C	烜	xuan1	-12.0
+C	亶	dan4	-12.0
+C	瀼	rang4	-12.0
+C	婼	chuo4	-12.0
+C	啴	tan1	-12.0
+C	奓	zha1	-12.0
+C	扞	gan3	-12.0
+C	洑	fu4	-12.0
+C	楯	dun4	-12.0
+C	尨	meng2	-12.0
+C	廆	gui1	-12.0
+C	氿	jiu3	-12.0
+C	柷	chu4	-12.0
+C	昳	yi4	-12.0
+C	瑱	zhen4	-1.6094
+C	瑱	tian4	-0.2231
+C	摽	biao1	-12.0
+C	妧	wan4	-12.0
+C	涴	yuan1	-12.0
+C	倞	liang4	-12.0
+C	亹	men2	-12.0
+C	薸	piao1	-12.0
+C	咥	xi4	-12.0
+C	枹	fu2	-12.0
+C	棓	bang4	-12.0
+C	挼	ruo2	-12.0
+C	埫	shang3	-12.0
+C	欻	xu1	-12.0
+C	杻	niu3	-12.0
+C	椑	bei1	-12.0
+C	玚	chang4	-12.0
+C	焌	jun4	-1.3863
+C	焌	qu1	-0.2877
+C	刬	chan3	-12.0
+C	擿	zhi4	-12.0
+C	桲	po5	-12.0
+C	掞	yan4	-0.6929
+C	掞	shan4	-0.6933
+C	圌	chuan2	-12.0
+C	栟	bing1	-12.0
+C	梣	qin2	-12.0
+C	牚	cheng1	-12.0
+C	湑	xu4	-12.0
+C	棽	chen1	-12.0
+C	杕	duo4	-12.0
+C	搒	bang4	-2.3026
+C	搒	peng2	-0.1054
+C	玼	ci1	-12.0
+C	煴	yun4	-12.0
+C	佁	chi4	-12.0
+C	漴	shuang1	-12.0
+C	茋	zhi3	-12.0
+C	墕	yan1	-12.0
+C	浰	lian4	-12.0
+C	岨	qu1	-12.0
+C	伭	xuan2	-12.0
+C	坋	fen4	-12.0
+C	呇	qi3	-12.0
+C	漦	chi2	-12.0
+C	恔	xiao4	-12.0
+C	𦝼	lv2	-12.0
+C	咉	yang3	-12.0
+C	寁	jie2	-12.0
+C	嵅	dang3	-12.0
+C	嵅	han2	-12.0
+C	媆	nen4	-12.0
+C	烻	shan1	-12.0
+C	卬	yang3	-12.0
+C	劄	zha1	-12.0
+C	垵	an3	-12.0
+C	鿎	ta3	-12.0
+C	𦰡	nuo2	-12.0
+C	𫭟	ou1	-12.0
+C	𬍡	dang4	-12.0
+C	𬘭	lin2	-12.0
+C	𬭚	chun2	-12.0
+C	𬭬	hui4	-12.0
+W	好吃	hao3 chi1	-0.0171
+W	好吃	hao4 chi1	-4.0745
+W	不好	bu4 hao4	-6.9078
+W	便宜	bian4 yi2	-12.0
+W	教学	jiao4 xue2	-4.7105
+W	教学	jiao1 xue2	-0.009
+W	高中	gao1 zhong4	-12.0
+W	为主	wei4 zhu3	-6.2146
+W	当年	dang1 nian2	-2.112
+W	当年	dang4 nian2	-0.129
+W	相应	xiang1 ying4	-1.2073
+W	相应	xiang1 ying1	-0.3552
+W	教授	jiao1 shou4	-12.0
+W	不得	bu4 dei3	-12.0
+W	当天	dang1 tian1	-6.2146
+W	偏好	pian1 hao4	-1.4355
+W	偏好	pian1 hao3	-0.2718
+W	更为	geng4 wei2	-0.2692
+W	更为	geng4 wei4	-12.0
+W	更为	geng1 wei2	-1.4439
+W	转载	zhuan3 zai3	-0.008
+W	转载	zhuan3 zai4	-4.8283
+W	肚子	du4 zi3	-0.0325
+W	肚子	du3 zi3	-3.442
+W	分量	fen4 liang4	-0.007
+W	分量	fen1 liang4	-4.9618
+W	分子	fen1 zi3	-4.6052
+W	分子	fen4 zi3	-0.0101
+W	当日	dang1 ri4	-6.2146
+W	为此	wei4 ci3	-0.5396
+W	为此	wei2 ci3	-0.8747
+W	转向	zhuan3 xiang4	-0.0171
+W	转向	zhuan4 xiang4	-4.0745
+W	出处	chu1 chu3	-5.5215
+W	同行	tong2 hang2	-0.251
+W	同行	tong2 xing2	-1.5051
+W	下行	xia4 xing2	-0.3355
+W	下行	xia4 hang2	-1.2553
+W	一行	yi1 hang2	-2.2634
+W	一行	yi1 xing2	-0.1098
+W	极为	ji2 wei4	-12.0
+W	罢了	ba4 le5	-12.0
+W	出血	chu1 xie3	-0.0263
+W	出血	chu1 xue4	-3.6497
+W	温和	wen1 huo5	-12.0
+W	教会	jiao1 hui4	-0.0812
+W	教会	jiao4 hui4	-2.551
+W	好事	hao3 shi4	-0.0192
+W	好事	hao4 shi4	-3.9633
+W	不当	bu4 dang4	-0.0502
+W	不当	bu4 dang1	-3.0159
+W	冲着	chong4 zhe5	-12.0
+W	拉开	la1 kai1	-0.0356
+W	拉开	la2 kai1	-3.3524
+W	标的	biao1 di4	-0.3133
+W	标的	biao1 de5	-1.313
+W	片子	pian1 zi3	-5.5215
+W	为人	wei2 ren2	-0.1462
+W	为人	wei4 ren2	-1.9951
+W	上行	shang4 xing2	-0.7402
+W	上行	shang4 hang2	-0.6482
+W	大都	da4 dou1	-1.4065
+W	大都	da4 du1	-0.281
+W	大夫	da4 fu1	-6.9078
+W	标识	biao1 shi2	-12.0
+W	正当	zheng4 dang1	-0.7361
+W	正当	zheng4 dang4	-0.652
+W	当晚	dang1 wan3	-5.8091
+W	下调	xia4 tiao2	-0.1009
+W	下调	xia4 diao4	-2.3434
+W	穿着	chuan1 zhe5	-1.2242
+W	穿着	chuan1 zhuo2	-0.3481
+W	还给	huan2 gei3	-3.0366
+W	还给	hai2 gei3	-0.0492
+W	反转	fan3 zhuan4	-12.0
+W	落下	luo4 xia4	-3.442
+W	落下	la4 xia4	-0.0325
+W	上调	shang4 tiao2	-0.2771
+W	上调	shang4 diao4	-1.4188
+W	琢磨	zuo2 mo2	-3.4112
+W	琢磨	zhuo2 mo2	-0.0336
+W	五行	wu3 xing2	-2.386
+W	五行	wu3 hang2	-0.0965
+W	转动	zhuan4 dong4	-0.0694
+W	转动	zhuan3 dong4	-2.7031
+W	大王	da4 wang2	-1.8643
+W	大王	dai4 wang2	-0.1684
+W	场上	chang3 shang4	-5.5215
+W	倒数	dao4 shu4	-5.8091
+W	颇为	po1 wei4	-5.5215
+W	澄清	deng4 qing1	-12.0
+W	重装	chong2 zhuang1	-0.4604
+W	重装	zhong4 zhuang1	-0.997
+W	真空	zhen1 kong4	-12.0
+W	长长	chang2 chang2	-0.0356
+W	长长	zhang3 chang2	-3.3524
+W	长长	zhang3 zhang3	-12.0
+W	背着	bei1 zhe5	-0.1278
+W	背着	bei4 zhe5	-2.1203
+W	重重	zhong4 zhong4	-12.0
+W	更深	geng4 shen1	-2.3026
+W	更深	geng1 shen1	-0.1054
+W	矫情	jiao2 qing2	-12.0
+W	变色	bian4 shai3	-5.8091
+W	外传	wai4 zhuan4	-0.1278
+W	外传	wai4 chuan2	-2.1203
+W	当周	dang4 zhou1	-0.0121
+W	当周	dang1 zhou1	-4.4228
+W	补给	bu3 gei3	-6.9078
+W	连着	lian2 zhe5	-0.007
+W	连着	lian2 zhao2	-4.9618
+W	看上	kan1 shang4	-12.0
+W	用车	yong4 ju1	-12.0
+W	调配	diao4 pei4	-0.4976
+W	调配	tiao2 pei4	-0.9365
+W	为名	wei4 ming2	-6.9078
+W	多重	duo1 chong2	-0.0151
+W	多重	duo1 zhong4	-4.1997
+W	卷子	juan4 zi3	-1.5654
+W	卷子	juan3 zi3	-0.2345
+W	作死	zuo1 si3	-12.0
+W	度量	du4 liang2	-5.116
+W	度量	du4 liang4	-0.006
+W	密钥	mi4 yao4	-5.8091
+W	没落	mei2 luo4	-12.0
+W	倒下	dao3 xia4	-0.008
+W	倒下	dao4 xia4	-4.8283
+W	当月	dang4 yue4	-0.0398
+W	当月	dang1 yue4	-3.2442
+W	转转	zhuan4 zhuan4	-4.0174
+W	转转	zhuan3 zhuan3	-0.0182
+W	长者	zhang3 zhe3	-0.0161
+W	长者	chang2 zhe3	-4.1352
+W	早教	zao3 jiao1	-12.0
+W	供养	gong1 yang3	-4.2687
+W	供养	gong4 yang3	-0.0141
+W	本色	ben3 shai3	-12.0
+W	得了	de2 le5	-0.0141
+W	得了	de2 liao3	-4.2687
+W	长腿	zhang3 tui3	-12.0
+W	马尾	ma3 yi3	-12.0
+W	朝阳	zhao1 yang2	-0.837
+W	朝阳	chao2 yang2	-0.5674
+W	笼子	long2 zi3	-0.4732
+W	笼子	long3 zi3	-0.9755
+W	挨着	ai2 zhe5	-12.0
+W	机长	ji1 zhang3	-0.009
+W	机长	ji1 chang2	-4.7105
+W	上色	shang4 shai3	-12.0
+W	引种	yin3 zhong3	-12.0
+W	民调	min2 tiao2	-12.0
+W	沉着	chen2 zhe5	-5.8091
+W	附着	fu4 zhuo2	-0.006
+W	附着	fu4 zhe5	-5.116
+W	重用	zhong4 yong4	-0.1278
+W	重用	chong2 yong4	-2.1203
+W	计数	ji4 shu4	-0.0151
+W	计数	ji4 shu3	-4.1997
+W	鼻塞	bi2 sai1	-12.0
+W	丁丁	zheng1 zheng1	-12.0
+W	真切	zhen1 qie1	-12.0
+W	正中	zheng4 zhong1	-0.0812
+W	正中	zheng4 zhong4	-2.551
+W	放倒	fang4 dao3	-0.064
+W	放倒	fang4 dao4	-2.7806
+W	横行	heng2 xing2	-0.0715
+W	横行	heng2 hang2	-2.6736
+W	播种	bo1 zhong4	-0.0694
+W	播种	bo1 zhong3	-2.7031
+W	挑起	tiao3 qi3	-0.3682
+W	挑起	tiao1 qi3	-1.1777
+W	拜拜	bai2 bai2	-12.0
+W	褪色	tui4 se4	-5.116
+W	褪色	tui4 shai3	-0.006
+W	新教	xin1 jiao4	-0.006
+W	新教	xin1 jiao1	-5.116
+W	面糊	mian4 hu4	-1.2874
+W	面糊	mian4 hu2	-0.323
+W	好学	hao4 xue2	-0.0877
+W	好学	hao3 xue2	-2.4769
+W	干吗	gan4 ma2	-12.0
+W	干吗	gan1 ma5	-12.0
+W	空心	kong4 xin1	-12.0
+W	抽空	chou1 kong1	-5.2983
+W	悉数	xi1 shu4	-1.3243
+W	悉数	xi1 shu3	-0.3092
+W	天台	tian1 tai1	-12.0
+W	倾倒	qing1 dao3	-0.2744
+W	倾倒	qing1 dao4	-1.4271
+W	总长	zong3 chang2	-0.7032
+W	总长	zong3 zhang3	-0.6832
+W	攒钱	zan3 qian2	-0.0202
+W	攒钱	cuan2 qian2	-3.912
+W	写意	xie3 yi4	-1.2837
+W	写意	xie4 yi4	-0.3243
+W	发黑	fa1 hei1	-0.4005
+W	发黑	fa4 hei1	-1.1087
+W	切口	qie1 kou3	-0.0513
+W	切口	qie4 kou3	-2.9957
+W	舰长	jian4 zhang3	-0.0387
+W	舰长	jian4 chang2	-3.2702
+W	嘎嘎	ga2 ga2	-12.0
+W	口角	kou3 jue2	-0.009
+W	口角	kou3 jiao3	-4.7105
+W	好色	hao4 se4	-0.0356
+W	好色	hao3 se4	-3.3524
+W	格格	ge1 ge1	-12.0
+W	少少	shao4 shao4	-12.0
+W	长尾	zhang3 wei3	-12.0
+W	吐出	tu3 chu1	-0.1132
+W	吐出	tu4 chu1	-2.2349
+W	随行	sui2 hang2	-6.9078
+W	六合	liu4 ge3	-12.0
+W	此行	ci3 xing2	-0.0263
+W	此行	ci3 hang2	-3.6497
+W	都会	dou1 hui4	-0.6143
+W	都会	du1 hui4	-0.7787
+W	车长	che1 chang2	-2.577
+W	车长	che1 zhang3	-0.079
+W	剥皮	bo1 pi2	-12.0
+W	发亮	fa4 liang4	-12.0
+W	成行	cheng2 xing2	-2.025
+W	成行	cheng2 hang2	-0.1416
+W	总行	zong3 xing2	-6.9078
+W	人行	ren2 hang2	-2.9188
+W	人行	ren2 xing2	-0.0555
+W	背上	bei4 shang4	-0.044
+W	背上	bei1 shang4	-3.1466
+W	衣裳	yi1 shang5	-0.0899
+W	衣裳	yi1 chang2	-2.4534
+W	一晃	yi1 huang3	-0.1912
+W	一晃	yi1 huang4	-1.7487
+W	看房	kan1 fang2	-12.0
+W	相称	xiang1 cheng1	-3.5066
+W	相称	xiang1 chen4	-0.0305
+W	中点	zhong1 dian3	-0.006
+W	中点	zhong4 dian3	-5.116
+W	雨雪	yu4 xue3	-12.0
+W	累累	lei2 lei2	-12.0
+W	便便	bian4 bian4	-12.0
+W	传中	chuan2 zhong4	-0.3052
+W	传中	zhuan4 zhong1	-1.3356
+W	落空	la4 kong4	-12.0
+W	老少	lao3 shao4	-0.0481
+W	老少	lao3 shao3	-3.0576
+W	受累	shou4 lei4	-12.0
+W	有为	you3 wei2	-0.2549
+W	有为	you3 wei4	-1.4917
+W	乐山	yao4 shan1	-12.0
+W	尿尿	niao4 niao4	-0.0131
+W	尿尿	niao4 sui1	-4.3428
+W	浅浅	jian1 jian1	-12.0
+W	甚为	shen4 wei4	-5.8091
+W	盛放	cheng2 fang4	-12.0
+W	干干	gan1 gan1	-1.1907
+W	干干	gan4 gan4	-0.3624
+W	生发	sheng1 fa4	-1.8839
+W	生发	sheng1 fa1	-0.1649
+W	难处	nan2 chu4	-0.0661
+W	难处	nan2 chu3	-2.7489
+W	杆子	gan1 zi3	-2.5383
+W	杆子	gan3 zi3	-0.0823
+W	咱家	zan2 jia1	-12.0
+W	当头	dang4 tou2	-12.0
+W	海都	hai3 du1	-0.1087
+W	海都	hai3 dou1	-2.273
+W	重音	zhong4 yin1	-0.0387
+W	重音	chong2 yin1	-3.2702
+W	娜娜	nuo2 nuo2	-12.0
+W	长毛	zhang3 mao2	-2.0557
+W	长毛	chang2 mao2	-0.137
+W	边长	bian1 zhang3	-5.2983
+W	重读	zhong4 du2	-6.2146
+W	数数	shu3 shu4	-0.1439
+W	数数	shu3 shu3	-2.0099
+W	左传	zuo3 zhuan4	-0.1256
+W	左传	zuo3 chuan2	-2.1371
+W	毛呢	mao2 ne5	-12.0
+W	手卷	shou3 juan4	-0.4573
+W	手卷	shou3 juan3	-1.0024
+W	拉杆	la1 gan1	-12.0
+W	次长	ci4 zhang3	-0.0998
+W	次长	ci4 chang2	-2.3539
+W	转到	zhuan3 dao4	-0.0305
+W	转到	zhuan4 dao4	-3.5066
+W	种姓	chong2 xing4	-12.0
+W	强忍	qiang3 ren3	-0.6773
+W	强忍	qiang2 ren3	-0.7093
+W	辟邪	bi4 xie2	-12.0
+W	大汗	da4 han2	-0.137
+W	大汗	da4 han4	-2.0557
+W	直行	zhi2 xing2	-0.145
+W	直行	zhi2 hang2	-2.0025
+W	应声	ying1 sheng1	-12.0
+W	万卷	wan4 juan4	-0.064
+W	万卷	wan4 juan3	-2.7806
+W	载有	zai4 you3	-0.3581
+W	载有	zai3 you3	-1.2006
+W	好强	hao3 qiang2	-1.4482
+W	好强	hao4 qiang2	-0.2679
+W	喜乐	xi3 yue4	-12.0
+W	迫降	po4 jiang4	-0.0356
+W	迫降	po4 xiang2	-3.3524
+W	系带	xi4 dai4	-0.6992
+W	系带	ji4 dai4	-0.6872
+W	炸锅	zha2 guo1	-0.9545
+W	炸锅	zha4 guo1	-0.4861
+W	一中	yi1 zhong4	-6.2146
+W	得救	dei3 jiu4	-12.0
+W	少时	shao4 shi2	-1.5279
+W	少时	shao3 shi2	-0.2446
+W	发卡	fa4 qia3	-12.0
+W	当是	dang1 shi4	-0.0325
+W	当是	dang4 shi4	-3.442
+W	找着	zhao3 zhao2	-12.0
+W	空挡	kong4 dang3	-12.0
+W	戏水	xi1 shui3	-12.0
+W	拆散	chai1 san4	-0.007
+W	拆散	chai1 san3	-4.9618
+W	更易	geng1 yi4	-0.0598
+W	更易	geng4 yi4	-2.8473
+W	吱吱	zi1 zi1	-12.0
+W	自称为	zi4 cheng1 wei4	-5.5215
+W	呼号	hu1 hao2	-6.2146
+W	齐齐	zhai1 zhai1	-12.0
+W	单行	dan1 xing2	-0.1578
+W	单行	dan1 hang2	-1.9241
+W	测度	ce4 du4	-6.9078
+W	的哥	di1 ge1	-1.5418
+W	的哥	de5 ge1	-0.2408
+W	绿营	lu4 ying2	-12.0
+W	哄哄	hong3 hong3	-12.0
+W	太行	tai4 hang2	-0.0161
+W	太行	tai4 xing2	-4.1352
+W	可得	ke3 dei3	-12.0
+W	小曲	xiao3 qu3	-0.1755
+W	小曲	xiao3 qu1	-1.8264
+W	朴树	pu3 shu4	-0.8723
+W	朴树	po4 shu4	-0.5413
+W	道行	dao4 heng2	-12.0
+W	钉钉	ding1 ding1	-0.0141
+W	钉钉	ding4 ding1	-4.2687
+W	片儿	pian1 er2	-12.0
+W	划片	hua2 pian4	-12.0
+W	抹掉	ma1 diao4	-12.0
+W	中号	zhong4 hao4	-12.0
+W	不了	bu4 le5	-12.0
+W	轮转	lun2 zhuan4	-0.237
+W	轮转	lun2 zhuan3	-1.5559
+W	场边	chang3 bian1	-12.0
+W	所为	suo3 wei2	-0.0492
+W	所为	suo3 wei4	-3.0366
+W	重拍	zhong4 pai1	-6.9078
+W	挖角	wa1 jiao3	-12.0
+W	顿顿	zhun1 zhun1	-12.0
+W	倒转	dao4 zhuan3	-0.2718
+W	倒转	dao4 zhuan4	-1.4355
+W	调出	diao4 chu1	-0.0429
+W	调出	tiao2 chu1	-3.1701
+W	稍为	shao1 wei4	-12.0
+W	公差	gong1 cha1	-0.19
+W	公差	gong1 chai1	-1.7545
+W	花都	hua1 du1	-0.1427
+W	花都	hua1 dou1	-2.0174
+W	干将	gan1 jiang1	-12.0
+W	三通	san1 tong4	-12.0
+W	河长	he2 chang2	-0.0101
+W	河长	he2 zhang3	-4.6052
+W	串行	chuan4 xing2	-1.168
+W	串行	chuan4 hang2	-0.3725
+W	看起	kan1 qi3	-12.0
+W	得胜	dei3 sheng4	-12.0
+W	倒掉	dao4 diao4	-0.5259
+W	倒掉	dao3 diao4	-0.894
+W	考中	kao3 zhong4	-0.3188
+W	考中	kao3 zhong1	-1.2983
+W	数秒	shu4 miao3	-0.044
+W	数秒	shu3 miao3	-3.1466
+W	调拨	diao4 bo1	-3.1011
+W	调拨	tiao2 bo1	-0.046
+W	落子	lao4 zi3	-0.0111
+W	落子	luo4 zi3	-4.5099
+W	创见	chuang4 xian4	-12.0
+W	校考	jiao4 kao3	-2.6451
+W	校考	xiao4 kao3	-0.0736
+W	露点	lou4 dian3	-12.0
+W	调到	tiao2 dao4	-5.2983
+W	出车	chu1 ju1	-12.0
+W	切切	qie1 qie1	-12.0
+W	调高	tiao2 gao1	-0.1439
+W	调高	diao4 gao1	-2.0099
+W	只当	zhi3 dang1	-0.006
+W	只当	zhi3 dang4	-5.116
+W	减重	jian3 chong2	-6.2146
+W	呛人	qiang4 ren2	-12.0
+W	哈达	ha3 da2	-0.1473
+W	哈达	ha1 da2	-1.9878
+W	闷闷	men1 men1	-12.0
+W	种苗	zhong3 miao2	-0.0598
+W	种苗	zhong4 miao2	-2.8473
+W	长脸	zhang3 lian3	-12.0
+W	羊肚	yang2 du4	-12.0
+W	差事	cha4 shi4	-5.2983
+W	行行	xing2 xing2	-12.0
+W	茜茜	qian4 qian4	-12.0
+W	推杆	tui1 gan3	-0.6425
+W	推杆	tui1 gan1	-0.7465
+W	当夜	dang1 ye4	-3.9633
+W	当夜	dang4 ye4	-0.0192
+W	不待	bu4 dai4	-0.2169
+W	不待	bu4 dai1	-1.6348
+W	掌掴	zhang3 guai1	-3.5756
+W	掌掴	zhang3 guo2	-0.0284
+W	上声	shang3 sheng1	-3.7297
+W	上声	shang4 sheng1	-0.0243
+W	句点	gou1 dian3	-12.0
+W	干饭	gan4 fan4	-12.0
+W	多难	duo1 nan2	-0.9943
+W	多难	duo1 nan4	-0.462
+W	露头	lou4 tou2	-12.0
+W	呱呱	gu1 gu1	-12.0
+W	少子	shao3 zi3	-0.1087
+W	少子	shao4 zi3	-2.273
+W	难兄难弟	nan2 xiong1 nan2 di4	-12.0
+W	遗赠	wei4 zeng4	-12.0
+W	四行	si4 xing2	-12.0
+W	一分子	yi1 fen1 zi3	-12.0
+W	深为	shen1 wei2	-0.078
+W	深为	shen1 wei4	-2.5903
+W	那曲	na4 qu3	-12.0
+W	撩起	liao1 qi3	-12.0
+W	赶场	gan3 chang3	-1.194
+W	赶场	gan3 chang2	-0.361
+W	行道	xing2 dao4	-0.1098
+W	行道	hang2 dao4	-2.2634
+W	车马	ju1 ma3	-5.5215
+W	白干	bai2 gan1	-0.129
+W	白干	bai2 gan4	-2.112
+W	打的	da3 di1	-1.8326
+W	打的	da3 de5	-0.1744
+W	小肚	xiao3 du4	-0.5604
+W	小肚	xiao3 du3	-0.8463
+W	没入	mei2 ru4	-5.8091
+W	晃晃	huang3 huang3	-12.0
+W	必得	bi4 de2	-0.006
+W	必得	bi4 dei3	-5.116
+W	转成	zhuan3 cheng2	-0.0325
+W	转成	zhuan4 cheng2	-3.442
+W	藏人	cang2 ren2	-2.0875
+W	藏人	zang4 ren2	-0.1324
+W	调低	tiao2 di1	-0.1672
+W	调低	diao4 di1	-1.8708
+W	大都会	da4 dou1 hui4	-12.0
+W	摩挲	ma1 sa1	-12.0
+W	解难	jie3 nan2	-12.0
+W	脱壳	tuo1 ke2	-12.0
+W	杉木	sha1 mu4	-12.0
+W	当家人	dang1 jia1 ren2	-0.0243
+W	当家人	dang4 jia1 ren2	-3.7297
+W	黏着	nian2 zhe5	-12.0
+W	得宠	dei3 chong3	-12.0
+W	划入	hua2 ru4	-12.0
+W	得标	dei3 biao1	-12.0
+W	频数	pin2 shuo4	-12.0
+W	重活	zhong4 huo2	-0.965
+W	重活	chong2 huo2	-0.4797
+W	天台山	tian1 tai1 shan1	-12.0
+W	空出	kong4 chu1	-1.1394
+W	空出	kong1 chu1	-0.3857
+W	应和	ying4 he4	-1.4524
+W	应和	ying1 he2	-0.2666
+W	美的	mei3 de5	-0.2282
+W	美的	mei3 di4	-1.5896
+W	转来	zhuan3 lai2	-0.837
+W	转来	zhuan4 lai2	-0.5674
+W	采食	cai4 shi2	-12.0
+W	衣锦还乡	yi1 jin3 huan2 xiang1	-0.0131
+W	衣锦还乡	yi4 jin3 huan2 xiang1	-4.3428
+W	速降	su4 xiang2	-12.0
+W	好问	hao4 wen4	-0.0998
+W	好问	hao3 wen4	-2.3539
+W	转起	zhuan3 qi3	-0.5108
+W	转起	zhuan4 qi3	-0.9163
+W	挖空	wa1 kong1	-0.044
+W	挖空	wa1 kong4	-3.1466
+W	接发	jie1 fa1	-0.0672
+W	接发	jie1 fa4	-2.7334
+W	四通	si4 tong4	-12.0
+W	唱吧	chang4 ba5	-12.0
+W	干死	gan1 si3	-0.6425
+W	干死	gan4 si3	-0.7465
+W	水磨	shui3 mo2	-1.4188
+W	水磨	shui3 mo4	-0.2771
+W	端的	duan1 di4	-0.4401
+W	端的	duan1 de5	-1.0328
+W	乌拉	wu1 la1	-5.8091
+W	定当	ding4 dang1	-0.2653
+W	定当	ding4 dang4	-1.4567
+W	作践	zuo2 jian4	-12.0
+W	作乐	zuo4 le4	-1.3665
+W	作乐	zuo4 yue4	-0.2944
+W	相形	xiang1 xing2	-0.0736
+W	相形	xiang4 xing2	-2.6451
+W	上供	shang4 gong4	-0.399
+W	上供	shang4 gong1	-1.1117
+W	铺上	pu1 shang4	-0.1256
+W	铺上	pu4 shang4	-2.1371
+W	陶陶	dao4 dao4	-12.0
+W	陶陶	yao2 yao2	-12.0
+W	出圈	chu1 quan1	-0.046
+W	出圈	chu1 juan4	-3.1011
+W	垫圈	dian4 juan4	-12.0
+W	撩动	liao1 dong4	-12.0
+W	遮荫	zhe1 yin1	-12.0
+W	全量	quan2 liang2	-12.0
+W	作弄	zuo1 nong4	-12.0
+W	藏经	zang4 jing1	-0.0987
+W	藏经	cang2 jing1	-2.3645
+W	正教	zheng4 jiao1	-12.0
+W	爱将	ai4 jiang4	-0.046
+W	爱将	ai4 jiang1	-3.1011
+W	削掉	xiao1 diao4	-3.7723
+W	削掉	xue1 diao4	-0.0233
+W	选角	xuan3 jue2	-0.0726
+W	选角	xuan3 jiao3	-2.6593
+W	正着	zheng4 zhao2	-0.0346
+W	正着	zheng4 zhe5	-3.3814
+W	法帖	fa3 tie4	-0.0141
+W	法帖	fa3 tie3	-4.2687
+W	眯眼	mi1 yan3	-2.7031
+W	眯眼	mi2 yan3	-0.0694
+W	居处	ju1 chu4	-3.0159
+W	居处	ju1 chu3	-0.0502
+W	强记	qiang3 ji4	-12.0
+W	发闷	fa1 men1	-12.0
+W	唉唉	ai4 ai4	-12.0
+W	我行	wo3 hang2	-1.1777
+W	我行	wo3 xing2	-0.3682
+W	翘翘	qiao2 qiao2	-12.0
+W	闷气	men1 qi4	-12.0
+W	钢刀	gang1 dao1	-0.3147
+W	钢刀	gang4 dao1	-1.3093
+W	断发	duan4 fa4	-0.4463
+W	断发	duan4 fa1	-1.0217
+W	中三	zhong1 san1	-0.0481
+W	中三	zhong4 san1	-3.0576
+W	一空	yi1 kong1	-0.1143
+W	一空	yi1 kong4	-2.2256
+W	背囊	bei1 nang2	-2.8302
+W	背囊	bei4 nang2	-0.0608
+W	中的	zhong4 de5	-5.5215
+W	泡吧	pao4 ba5	-12.0
+W	了了	liao3 liao3	-0.8747
+W	了了	liao3 le5	-0.5396
+W	冠上	guan4 shang4	-2.577
+W	冠上	guan1 shang4	-0.079
+W	吐吐	tu4 tu4	-12.0
+W	重犯	zhong4 fan4	-0.0222
+W	重犯	chong2 fan4	-3.8167
+W	重唱	zhong4 chang4	-12.0
+W	一溜	yi1 liu4	-0.2009
+W	一溜	yi1 liu1	-1.7037
+W	老中	lao3 zhong4	-12.0
+W	立传	li4 zhuan4	-0.4463
+W	立传	li4 chuan2	-1.0217
+W	发油	fa4 you2	-0.9808
+W	发油	fa1 you2	-0.47
+W	圈住	juan1 zhu4	-12.0
+W	系系	ji4 ji4	-12.0
+W	闷死	men1 si3	-12.0
+W	保发	bao3 fa4	-12.0
+W	行社	hang2 she4	-3.2968
+W	行社	xing2 she4	-0.0377
+W	应选	ying1 xuan3	-0.6951
+W	应选	ying4 xuan3	-0.6911
+W	单杆	dan1 gan1	-0.0171
+W	单杆	dan1 gan3	-4.0745
+W	长牙	zhang3 ya2	-4.9618
+W	长牙	chang2 ya2	-0.007
+W	呛到	qiang4 dao4	-12.0
+W	长尾巴	zhang3 wei3 ba1	-12.0
+W	抢行	qiang3 hang2	-12.0
+W	转去	zhuan3 qu4	-0.9138
+W	转去	zhuan4 qu4	-0.5125
+W	结出	jie2 chu1	-2.0099
+W	结出	jie1 chu1	-0.1439
+W	呛死	qiang4 si3	-12.0
+W	直冲	zhi2 chong4	-12.0
+W	中伏	zhong1 fu2	-0.2944
+W	中伏	zhong4 fu2	-1.3665
+W	背著	bei1 zhe5	-0.2679
+W	背著	bei4 zhe5	-1.4482
+W	看车	kan1 che1	-12.0
+W	将棋	jiang1 qi2	-12.0
+W	尽可	jin3 ke3	-1.4917
+W	尽可	jin4 ke3	-0.2549
+W	一场空	yi1 chang3 kong1	-12.0
+W	泡子	pao1 zi3	-0.1851
+W	泡子	pao4 zi3	-1.7779
+W	剥壳	bo1 ke2	-12.0
+W	发菜	fa4 cai4	-0.0202
+W	发菜	fa1 cai4	-3.912
+W	支着	zhi1 zhao1	-12.0
+W	吐出来	tu4 chu1 lai2	-1.2623
+W	吐出来	tu3 chu1 lai2	-0.3327
+W	数点	shu3 dian3	-1.2801
+W	数点	shu4 dian3	-0.3257
+W	单量	dan1 liang2	-12.0
+W	万合	wan4 ge3	-12.0
+W	好事儿	hao4 shi4 er2	-12.0
+W	蒙上	meng1 shang4	-12.0
+W	打场	da3 chang3	-12.0
+W	反角	fan3 jue2	-2.9375
+W	反角	fan3 jiao3	-0.0545
+W	降于	jiang4 yu2	-0.0877
+W	降于	xiang2 yu2	-2.4769
+W	应为	ying1 wei2	-0.1109
+W	应为	ying1 wei4	-2.2538
+W	曲星	qu1 xing1	-12.0
+W	蒙人	meng1 ren2	-0.0736
+W	蒙人	meng3 ren2	-2.6451
+W	气闷	qi4 men1	-12.0
+W	系上	ji4 shang4	-0.578
+W	系上	xi4 shang4	-0.8233
+W	长直	zhang3 zhi2	-12.0
+W	发蒙	fa1 meng1	-12.0
+W	为学	wei2 xue2	-0.0429
+W	为学	wei4 xue2	-3.1701
+W	干么	gan1 me5	-12.0
+W	吱吱声	zi1 zi1 sheng1	-12.0
+W	水都	shui3 du1	-2.9759
+W	水都	shui3 dou1	-0.0523
+W	别传	bie2 zhuan4	-0.2575
+W	别传	bie2 chuan2	-1.4828
+W	天都	tian1 du1	-1.5465
+W	天都	tian1 dou1	-0.2395
+W	曲池	qu1 chi2	-12.0
+W	旋子	xuan2 zi3	-1.4147
+W	旋子	xuan4 zi3	-0.2784
+W	不着	bu4 zhao2	-0.0866
+W	不着	bu4 zhuo2	-2.4889
+W	不切	bu4 qie4	-1.1777
+W	不切	bu4 qie1	-0.3682
+W	楼长	lou2 zhang3	-0.8119
+W	楼长	lou2 chang2	-0.587
+W	高车	gao1 ju1	-12.0
+W	共相	gong4 xiang4	-12.0
+W	划出	hua2 chu1	-4.8283
+W	划出	hua4 chu1	-0.008
+W	起兴	qi3 xing4	-0.1132
+W	起兴	qi3 xing1	-2.2349
+W	既得	ji4 dei3	-12.0
+W	转完	zhuan3 wan2	-0.9808
+W	转完	zhuan4 wan2	-0.47
+W	幢幢	zhuang4 zhuang4	-12.0
+W	光量	guang1 liang2	-12.0
+W	比量	bi3 liang2	-0.1087
+W	比量	bi3 liang4	-2.273
+W	划到	hua2 dao4	-1.9241
+W	划到	hua4 dao4	-0.1578
+W	淫乐	yin2 yue4	-12.0
+W	垛口	duo4 kou3	-12.0
+W	不调	bu4 tiao2	-0.5639
+W	不调	bu4 diao4	-0.8416
+W	重听	chong2 ting1	-0.4927
+W	重听	zhong4 ting1	-0.9442
+W	藏刀	zang4 dao1	-2.3539
+W	藏刀	cang2 dao1	-0.0998
+W	长头	chang2 tou2	-0.006
+W	长头	zhang3 tou2	-5.116
+W	库藏	ku4 cang2	-0.007
+W	库藏	ku4 zang4	-4.9618
+W	散工	san3 gong1	-1.9449
+W	散工	san4 gong1	-0.1543
+W	斗大	dou3 da4	-0.3202
+W	斗大	dou4 da4	-1.2946
+W	划上	hua2 shang4	-4.0745
+W	划上	hua4 shang4	-0.0171
+W	卷上	juan3 shang4	-1.3168
+W	卷上	juan4 shang4	-0.312
+W	划划	hua4 hua4	-12.0
+W	屎壳郎	shi3 ke2 lang4	-12.0
+W	刷白	shua4 bai2	-12.0
+W	太冲	tai4 chong4	-0.8675
+W	太冲	tai4 chong1	-0.5447
+W	重行	chong2 xing2	-0.0954
+W	重行	chong2 hang2	-12.0
+W	重行	zhong4 xing2	-2.3969
+W	相属	xiang4 shu3	-12.0
+W	重者	zhong4 zhe3	-0.0111
+W	重者	chong2 zhe3	-4.5099
+W	甘为	gan1 wei2	-0.3711
+W	甘为	gan1 wei4	-1.1712
+W	该当	gai1 dang4	-12.0
+W	划下	hua2 xia4	-5.5215
+W	伯子	bai3 zi3	-12.0
+W	长角	zhang3 jiao3	-12.0
+W	正旦	zheng4 dan4	-12.0
+W	看下	kan1 xia4	-12.0
+W	轴子	zhou4 zi3	-12.0
+W	精磨	jing1 mo4	-12.0
+W	度人	duo2 ren2	-1.5559
+W	度人	du4 ren2	-0.237
+W	背起	bei1 qi3	-1.6246
+W	背起	bei4 qi3	-0.2194
+W	别种	bie2 zhong3	-0.0598
+W	别种	bie2 zhong4	-2.8473
+W	日中	ri4 zhong4	-6.2146
+W	飞转	fei1 zhuan3	-1.0996
+W	飞转	fei1 zhuan4	-0.405
+W	卡盘	ka3 pan2	-12.0
+W	剥掉	bo1 diao4	-12.0
+W	当起	dang1 qi3	-0.0492
+W	当起	dang4 qi3	-3.0366
+W	调为	tiao2 wei2	-12.0
+W	分处	fen1 chu4	-0.2319
+W	分处	fen1 chu3	-1.575
+W	背到	bei1 dao4	-12.0
+W	大喝	da4 he4	-0.0812
+W	大喝	da4 he1	-2.551
+W	好读	hao3 du2	-0.1087
+W	好读	hao4 du2	-2.273
+W	空乏	kong1 fa2	-0.19
+W	空乏	kong4 fa2	-1.7545
+W	长脚	zhang3 jiao3	-5.8091
+W	作难	zuo4 nan2	-0.2231
+W	作难	zuo4 nan4	-1.6094
+W	尾行	wei3 xing2	-0.1508
+W	尾行	wei3 hang2	-1.9661
+W	炸成	zha2 cheng2	-2.4079
+W	炸成	zha4 cheng2	-0.0943
+W	倒出	dao4 chu1	-0.0492
+W	倒出	dao3 chu1	-3.0366
+W	越调	yue4 diao4	-0.0111
+W	越调	yue4 tiao2	-4.5099
+W	奔命	ben4 ming4	-12.0
+W	挑开	tiao3 kai1	-12.0
+W	背下	bei4 xia4	-0.2033
+W	背下	bei1 xia4	-1.6928
+W	没顶	mo4 ding3	-12.0
+W	炸出	zha4 chu1	-0.0398
+W	炸出	zha2 chu1	-3.2442
+W	调来	tiao2 lai2	-6.9078
+W	中乐	zhong1 le4	-0.5379
+W	中乐	zhong1 yue4	-0.8771
+W	调班	tiao2 ban1	-12.0
+W	没种	mei2 zhong3	-0.1672
+W	没种	mei2 zhong4	-1.8708
+W	重文	chong2 wen2	-0.1043
+W	重文	zhong4 wen2	-2.3126
+W	左行	zuo3 xing2	-0.0672
+W	左行	zuo3 hang2	-2.7334
+W	横逆	heng2 ni4	-12.0
+W	应接	ying4 jie1	-0.1427
+W	应接	ying1 jie1	-2.0174
+W	叉开	cha3 kai1	-12.0
+W	单姓	shan4 xing4	-12.0
+W	花呢	hua1 ne5	-12.0
+W	冷调	leng3 diao4	-0.091
+W	冷调	leng3 tiao2	-2.4418
+W	挑起来	tiao3 qi3 lai2	-12.0
+W	严处	yan2 chu4	-12.0
+W	倒到	dao4 dao4	-0.4894
+W	倒到	dao3 dao4	-0.9493
+W	点种	dian3 zhong4	-1.0996
+W	点种	dian3 zhong3	-0.405
+W	看货	kan1 huo4	-12.0
+W	打横	da3 heng4	-12.0
+W	发上	fa1 shang4	-0.7657
+W	发上	fa4 shang4	-0.6255
+W	上划	shang4 hua2	-2.0875
+W	上划	shang4 hua4	-0.1324
+W	转下	zhuan3 xia4	-1.03
+W	转下	zhuan4 xia4	-0.4416
+W	斗拱	dou4 gong3	-12.0
+W	猫腰	mao1 yao1	-12.0
+W	垛子	duo3 zi3	-0.405
+W	垛子	duo4 zi3	-1.0996
+W	都更	dou1 geng4	-2.7181
+W	都更	dou1 geng1	-0.0683
+W	划走	hua4 zou3	-0.0715
+W	划走	hua2 zou3	-2.6736
+W	三乐	san1 le4	-0.0943
+W	三乐	san1 yue4	-2.4079
+W	曲段	qu1 duan4	-0.8965
+W	曲段	qu3 duan4	-0.5242
+W	呛着	qiang4 zhao2	-12.0
+W	杆儿	gan1 er2	-12.0
+W	九合	jiu3 ge3	-12.0
+W	慢调	man4 diao4	-0.1177
+W	慢调	man4 tiao2	-2.1982
+W	一系	yi1 ji4	-12.0
+W	为官	wei2 guan1	-0.0212
+W	为官	wei4 guan1	-3.8632
+W	三省	san1 sheng3	-1.0356
+W	三省	san1 xing3	-0.4385
+W	扎起	za1 qi3	-12.0
+W	银都	yin2 du1	-0.4959
+W	银都	yin2 dou1	-0.939
+W	将令	jiang4 ling4	-3.3242
+W	将令	jiang1 ling4	-0.0367
+W	多行	duo1 hang2	-0.3341
+W	多行	duo1 xing2	-1.2588
+W	干堤	gan1 di1	-12.0
+W	可调	ke3 tiao2	-0.0801
+W	可调	ke3 diao4	-2.5639
+W	留难	liu2 nan2	-12.0
+W	缝缝	feng2 feng2	-12.0
+W	长点	zhang3 dian3	-12.0
+W	背篼	bei1 dou1	-12.0
+W	数一	shu3 yi1	-12.0
+W	一别	yi1 bie4	-12.0
+W	喁喁	yu2 yu2	-12.0
+W	联属	lian2 zhu3	-12.0
+W	解人	jie4 ren2	-12.0
+W	轧平	ya4 ping2	-0.6931
+W	轧平	zha2 ping2	-0.6931
+W	正角	zheng4 jue2	-3.6497
+W	正角	zheng4 jiao3	-0.0263
+W	塞门	se4 men2	-12.0
+W	不为	bu4 wei4	-1.6451
+W	不为	bu4 wei2	-0.2144
+W	还朝	huan2 chao2	-5.5215
+W	而为	er2 wei4	-1.6713
+W	而为	er2 wei2	-0.2083
+W	长有	zhang3 you3	-3.0159
+W	长有	chang2 you3	-0.0502
+W	背出	bei1 chu1	-12.0
+W	看场	kan4 chang3	-1.3863
+W	看场	kan1 chang3	-0.2877
+W	兰若	lan2 re3	-12.0
+W	真数	zhen1 shu4	-0.091
+W	真数	zhen1 shu3	-2.4418
+W	取给	qu3 gei3	-1.0498
+W	取给	qu3 ji3	-0.4308
+W	转至	zhuan3 zhi4	-0.0192
+W	转至	zhuan4 zhi4	-3.9633
+W	办差	ban4 chai1	-0.0608
+W	办差	ban4 cha4	-2.8302
+W	长穗	zhang3 sui4	-12.0
+W	挨上	ai2 shang4	-12.0
+W	得用	dei3 yong4	-0.9113
+W	得用	de2 yong4	-0.5142
+W	快干	kuai4 gan4	-3.3242
+W	快干	kuai4 gan1	-0.0367
+W	劈成	pi3 cheng2	-12.0
+W	糊住	hu1 zhu4	-12.0
+W	连中	lian2 zhong1	-0.7113
+W	连中	lian2 zhong4	-0.6753
+W	调去	tiao2 qu4	-12.0
+W	调至	diao4 zhi4	-0.0131
+W	调至	tiao2 zhi4	-4.3428
+W	压板	ya4 ban3	-12.0
+W	倒回	dao4 hui2	-2.6037
+W	倒回	dao3 hui2	-0.0769
+W	几席	ji1 xi2	-12.0
+W	蛇蛇	yi2 yi2	-12.0
+W	衣甲	yi4 jia3	-12.0
+W	中为	zhong1 wei4	-12.0
+W	粘着	zhan1 zhe5	-12.0
+W	粘着	nian2 zhe5	-12.0
+W	不散	bu4 san4	-0.0367
+W	不散	bu4 san3	-3.3242
+W	炸起来	zha2 qi3 lai2	-0.6931
+W	炸起来	zha4 qi3 lai2	-0.6931
+W	更次	geng1 ci4	-0.1177
+W	更次	geng4 ci4	-2.1982
+W	乌氏	wu1 zhi1	-12.0
+W	一通	yi1 tong1	-0.4976
+W	一通	yi1 tong4	-0.9365
+W	之为	zhi1 wei2	-0.045
+W	之为	zhi1 wei4	-3.1236
+W	圈起来	juan1 qi3 lai2	-12.0
+W	大斗	da4 dou3	-0.4652
+W	大斗	da4 dou4	-0.9889
+W	齐发	qi2 fa4	-12.0
+W	同舍	tong2 she3	-12.0
+W	昏晕	hun1 yun1	-0.2877
+W	昏晕	hun1 yun4	-1.3863
+W	拉坏	la1 huai4	-0.405
+W	拉坏	la2 huai4	-1.0996
+W	家翁	gu1 weng1	-12.0
+W	空下来	kong4 xia4 lai2	-0.5465
+W	空下来	kong1 xia4 lai2	-0.8651
+W	正营	zheng1 ying2	-12.0
+W	看死	kan1 si3	-12.0
+W	没数	mei2 shu4	-0.6931
+W	没数	mei2 shu3	-0.6931
+W	渐行	jian1 xing2	-1.931
+W	渐行	jian4 xing2	-0.1567
+W	每种	mei3 zhong4	-6.9078
+W	偷着	tou1 zhao2	-12.0
+W	易干	yi4 gan1	-0.2877
+W	易干	yi4 gan4	-1.3863
+W	来场	lai2 chang3	-2.7031
+W	来场	lai2 chang2	-0.0694
+W	切上	qie4 shang4	-12.0
+W	供者	gong1 zhe3	-12.0
+W	全重	quan2 zhong4	-0.046
+W	全重	quan2 chong2	-3.1011
+W	数球	shu3 qiu2	-12.0
+W	系住	ji4 zhu4	-0.2705
+W	系住	xi4 zhu4	-1.4397
+W	大率	da4 lv4	-12.0
+W	倒上去	dao3 shang4 qu4	-12.0
+W	调得	tiao2 de2	-1.1907
+W	调得	diao4 de2	-0.3624
+W	钉上	ding1 shang4	-0.2269
+W	钉上	ding4 shang4	-1.5945
+W	龙藏	long2 zang4	-3.8632
+W	龙藏	long2 cang2	-0.0212
+W	吐到	tu3 dao4	-0.6931
+W	吐到	tu4 dao4	-0.6931
+W	共载	gong4 zai4	-0.2083
+W	共载	gong4 zai3	-1.6713
+W	小叉	xiao3 cha1	-2.3969
+W	小叉	xiao3 cha4	-0.0954
+W	划法	hua2 fa3	-1.3626
+W	划法	hua4 fa3	-0.2957
+W	背不动	bei1 bu4 dong4	-12.0
+W	同处	tong2 chu3	-0.159
+W	同处	tong2 chu4	-1.9173
+W	倒把	dao3 ba3	-12.0
+W	种稻	zhong4 dao4	-0.0651
+W	种稻	zhong3 dao4	-2.7646
+W	重到	zhong4 dao4	-0.0629
+W	重到	chong2 dao4	-2.7969
+W	还以	huan2 yi3	-6.9078
+W	倒去	dao3 qu4	-0.251
+W	倒去	dao4 qu4	-1.5051
+W	调过来	tiao2 guo4 lai2	-12.0
+W	调人	diao4 ren2	-0.0346
+W	调人	tiao2 ren2	-3.3814
+W	调准	tiao2 zhun3	-0.2083
+W	调准	diao4 zhun3	-1.6713
+W	没过	mo4 guo4	-12.0
+W	为民	wei4 min2	-1.2694
+W	为民	wei2 min2	-0.3299
+W	找空	zhao3 kong1	-0.6931
+W	找空	zhao3 kong4	-0.6931
+W	倒来倒去	dao3 lai2 dao3 qu4	-0.6931
+W	倒来倒去	dao4 lai2 dao4 qu4	-0.6931
+W	不中	bu4 zhong4	-0.1076
+W	不中	bu4 zhong1	-2.2828
+W	中印	zhong4 yin4	-6.2146
+W	抓空	zhua1 kong4	-12.0
+W	转法	zhuan3 fa3	-0.1054
+W	转法	zhuan4 fa3	-2.3026
+W	不露	bu4 lou4	-1.4961
+W	不露	bu4 lu4	-0.2536
+W	泥墙	ni4 qiang2	-12.0
+W	五服	wu3 fu4	-12.0
+W	系紧	ji4 jin3	-0.3313
+W	系紧	xi4 jin3	-1.2658
+W	背过	bei1 guo4	-12.0
+W	点着	dian3 zhao2	-1.0106
+W	点着	dian3 zhe5	-0.4526
+W	划成	hua2 cheng2	-4.0174
+W	划成	hua4 cheng2	-0.0182
+W	乱调	luan4 tiao2	-12.0
+W	累着	lei4 zhao2	-12.0
+W	摸着	mo1 zhao2	-12.0
+W	重迁	zhong4 qian1	-12.0
+W	才调	cai2 diao4	-0.045
+W	才调	cai2 tiao2	-3.1236
+W	纪姓	ji4 xing4	-12.0
+W	整场	zheng3 chang3	-3.6119
+W	整场	zheng3 chang2	-0.0274
+W	曾为	ceng2 wei2	-0.2601
+W	曾为	ceng2 wei4	-1.474
+W	一当	yi1 dang1	-0.1009
+W	一当	yi1 dang4	-2.3434
+W	调过	tiao2 guo4	-0.9808
+W	调过	diao4 guo4	-0.47
+W	调来调去	tiao2 lai2 tiao2 qu4	-12.0
+W	全行	quan2 xing2	-0.6792
+W	全行	quan2 hang2	-0.7072
+W	暂调	zan4 tiao2	-12.0
+W	涨满	zhang3 man3	-0.3567
+W	涨满	zhang4 man3	-1.204
+W	之长	zhi1 chang2	-0.2307
+W	之长	zhi1 zhang3	-1.5799
+W	不折	bu4 zhe2	-1.5325
+W	不折	bu4 she2	-0.2433
+W	划得	hua2 de2	-1.0106
+W	划得	hua4 de2	-0.4526
+W	炸坏	zha2 huai4	-12.0
+W	乐者	le4 zhe3	-0.3369
+W	乐者	yue4 zhe3	-1.2518
+W	挨得	ai2 de2	-12.0
+W	别成	bie4 cheng2	-12.0
+W	并为	bing4 wei4	-0.5834
+W	并为	bing4 wei2	-0.8164
+W	不降	bu4 jiang4	-0.5465
+W	不降	bu4 xiang2	-0.8651
+W	不可教	bu4 ke3 jiao1	-12.0
+W	不落	bu4 luo4	-0.1972
+W	不落	bu4 la4	-1.7204
+W	不省	bu4 xing3	-0.4246
+W	不省	bu4 sheng3	-1.0613
+W	不应	bu4 ying1	-0.0161
+W	不应	bu4 ying4	-4.1352
+W	不长	bu4 chang2	-0.0315
+W	不长	bu4 zhang3	-3.4738
+W	不涨	bu4 zhang4	-12.0
+W	不重	bu4 zhong4	-0.3079
+W	不重	bu4 chong2	-1.328
+W	叉住	cha2 zhu4	-12.0
+W	常为	chang2 wei4	-1.5279
+W	常为	chang2 wei2	-0.2446
+W	齿数	chi3 shu3	-0.0294
+W	齿数	chi3 shu4	-3.5405
+W	春梦一场	chun1 meng4 yi1 chang3	-12.0
+W	此帖	ci3 tie4	-12.0
+W	打着	da3 zhao2	-5.5215
+W	大种	da4 zhong4	-12.0
+W	当奴才	dang4 nu2 cai2	-12.0
+W	当人	dang4 ren2	-12.0
+W	当有	dang4 you3	-12.0
+W	倒回去	dao4 hui2 qu4	-0.587
+W	倒回去	dao3 hui2 qu4	-0.8119
+W	调过去	tiao2 guo4 qu4	-12.0
+W	调回来	tiao2 hui2 lai2	-12.0
+W	调回去	tiao2 hui2 qu4	-12.0
+W	都得	dou1 dei3	-1.3704
+W	都得	dou1 de2	-0.293
+W	都调	dou1 tiao2	-12.0
+W	都干	dou1 gan1	-12.0
+W	都降	dou1 xiang2	-12.0
+W	都重	dou1 zhong4	-0.1177
+W	都重	dou1 chong2	-2.1982
+W	都转	dou1 zhuan4	-12.0
+W	反为	fan3 wei2	-0.2718
+W	反为	fan3 wei4	-1.4355
+W	坊内	fang2 nei4	-12.0
+W	该卡	gai1 ka3	-0.0619
+W	该卡	gai1 qia3	-2.8134
+W	该铺	gai1 pu1	-12.0
+W	该种	gai1 zhong4	-6.2146
+W	盖姓	ge3 xing4	-12.0
+W	刚干	gang1 gan1	-12.0
+W	刚转	gang1 zhuan3	-0.2231
+W	刚转	gang1 zhuan4	-1.6094
+W	各坊	ge4 fang2	-12.0
+W	各卷	ge4 juan4	-0.0222
+W	各卷	ge4 juan3	-3.8167
+W	更行	geng4 xing2	-12.0
+W	供果	gong1 guo3	-12.0
+W	共为	gong4 wei4	-0.2269
+W	共为	gong4 wei2	-1.5945
+W	勾姓	gou4 xing4	-12.0
+W	故为	gu4 wei2	-0.1031
+W	故为	gu4 wei4	-2.3228
+W	掴耳光	guo2 er3 guang1	-12.0
+W	还报	huan2 bao4	-0.5978
+W	还报	hai2 bao4	-0.7985
+W	还调	hai2 diao4	-0.0866
+W	还调	hai2 tiao2	-2.4889
+W	好静	hao3 jing4	-0.5108
+W	好静	hao4 jing4	-0.9163
+W	很闷	hen3 men1	-12.0
+W	糊着	hu1 zhe5	-12.0
+W	划进	hua2 jin4	-12.0
+W	划起	hua2 qi3	-0.6931
+W	划起	hua4 qi3	-0.6931
+W	活跃分子	huo2 yue4 fen1 zi3	-12.0
+W	极差	ji2 cha1	-0.9442
+W	极差	ji2 cha4	-0.4927
+W	即为	ji2 wei2	-0.0141
+W	即为	ji2 wei4	-4.2687
+W	既为	ji4 wei2	-0.3011
+W	既为	ji4 wei4	-1.3471
+W	捡着	jian3 zhao2	-12.0
+W	教与学	jiao1 yu3 xue2	-12.0
+W	结在	jie1 zai4	-12.0
+W	解官	jie4 guan1	-12.0
+W	经锦	jing4 jin3	-12.0
+W	井干	jing3 han2	-12.0
+W	可教	ke3 jiao1	-12.0
+W	可为	ke3 wei2	-0.6088
+W	可为	ke3 wei4	-0.7853
+W	肯为	ken3 wei4	-0.3397
+W	肯为	ken3 wei2	-1.2448
+W	空着	kong1 zhe5	-0.2601
+W	空着	kong4 zhe5	-1.474
+W	快转	kuai4 zhuan3	-0.1393
+W	快转	kuai4 zhuan4	-2.0402
+W	狂转	kuang2 zhuan4	-12.0
+W	连划	lian2 hua2	-12.0
+W	连空	lian2 kong4	-12.0
+W	连轧	lian2 ya4	-12.0
+W	连转	lian2 zhuan4	-12.0
+W	乱转	luan4 zhuan3	-0.5108
+W	乱转	luan4 zhuan4	-0.9163
+W	轮着	lun2 zhao2	-12.0
+W	落在	luo4 zai4	-0.5108
+W	落在	la4 zai4	-0.9163
+W	略长	lve4 chang2	-0.0212
+W	略长	lve4 zhang3	-3.8632
+W	没分	mei2 fen1	-0.2877
+W	没分	mei2 fen4	-1.3863
+W	每转	mei3 zhuan4	-0.2332
+W	每转	mei3 zhuan3	-1.5702
+W	蒙起	meng1 qi3	-12.0
+W	明为	ming2 wei2	-0.0683
+W	明为	ming2 wei4	-2.7181
+W	莫为	mo4 wei2	-0.6368
+W	莫为	mo4 wei4	-0.7529
+W	那行	na4 xing2	-1.6094
+W	那行	na4 hang2	-0.2231
+W	乃见	nai3 xian4	-12.0
+W	拟调	ni3 diao4	-0.1177
+W	拟调	ni3 tiao2	-2.1982
+W	宁姓	ning4 xing4	-12.0
+W	拧动	ning3 dong4	-1.0996
+W	拧动	ning2 dong4	-0.405
+W	拧下	ning3 xia4	-12.0
+W	铺下	pu1 xia4	-0.1335
+W	铺下	pu4 xia4	-2.0794
+W	钱少	qian2 shao4	-12.0
+W	呛得	qiang4 de2	-12.0
+W	且为	qie3 wei4	-2.4079
+W	且为	qie3 wei2	-0.0943
+W	圈进	juan1 jin4	-12.0
+W	圈起	quan1 qi3	-0.0346
+W	圈起	juan1 qi3	-3.3814
+W	全得	quan2 dei3	-12.0
+W	全干	quan2 gan1	-0.1543
+W	全干	quan2 gan4	-1.9449
+W	全划	quan2 hua2	-12.0
+W	全落	quan2 luo4	-0.6931
+W	全落	quan2 la4	-0.6931
+W	全散	quan2 san4	-0.6931
+W	全散	quan2 san3	-0.6931
+W	全转	quan2 zhuan3	-0.5604
+W	全转	quan2 zhuan4	-0.8463
+W	若为	ruo4 wei2	-0.0315
+W	若为	ruo4 wei4	-3.4738
+W	烧着	shao1 zhe5	-0.6088
+W	烧着	shao1 zhao2	-0.7853
+W	少调	shao3 tiao2	-12.0
+W	少发	shao3 fa4	-12.0
+W	少间	shao3 jian1	-12.0
+W	少长	shao3 zhang3	-1.0996
+W	少长	shao4 zhang3	-0.405
+W	少种	shao3 zhong4	-1.0996
+W	少种	shao3 zhong3	-0.405
+W	少转	shao3 zhuan3	-12.0
+W	申解	shen1 jie4	-12.0
+W	时为	shi2 wei4	-3.2968
+W	时为	shi2 wei2	-0.0377
+W	实为	shi2 wei4	-5.2983
+W	世好	shi4 hao4	-12.0
+W	数人	shu3 ren2	-6.2146
+W	宿好	su4 hao4	-12.0
+W	所拓	suo3 ta4	-12.0
+W	所载	suo3 zai4	-2.8134
+W	所载	suo3 zai3	-0.0619
+W	所着	suo3 zhao2	-12.0
+W	为集	wei4 ji2	-12.0
+W	为茧	wei4 jian3	-12.0
+W	为理	wei4 li3	-12.0
+W	为利	wei4 li4	-12.0
+W	为陵	wei4 ling2	-12.0
+W	为路	wei4 lu4	-12.0
+W	为铺	wei4 pu1	-12.0
+W	未干	wei4 gan1	-0.0171
+W	未干	wei4 gan4	-4.0745
+W	未结	wei4 jie1	-3.0159
+W	未结	wei4 jie2	-0.0502
+W	未涨	wei4 zhang4	-12.0
+W	五伯	wu3 ba4	-12.0
+W	先调	xian1 diao4	-0.0608
+W	先调	xian1 tiao2	-2.8302
+W	乡场	xiang1 chang3	-12.0
+W	相命	xiang4 ming4	-12.0
+W	新铺	xin1 pu1	-1.0996
+W	新铺	xin1 pu4	-0.405
+W	新种	xin1 zhong3	-0.0131
+W	新种	xin1 zhong4	-4.3428
+W	行前	xing2 qian2	-0.0943
+W	行前	hang2 qian2	-2.4079
+W	轧上	ya4 shang4	-12.0
+W	一撮	yi1 cuo1	-0.196
+W	一撮	yi1 zuo3	-1.726
+W	一得	yi1 dei3	-12.0
+W	一哄	yi1 hong4	-12.0
+W	一凉	yi1 liang4	-12.0
+W	一铺	yi1 pu1	-2.5639
+W	一铺	yi1 pu4	-0.0801
+W	一日之长	yi1 ri4 zhi1 zhang3	-12.0
+W	一吐	yi1 tu4	-12.0
+W	一校	yi1 xiao4	-0.0243
+W	一校	yi1 jiao4	-3.7297
+W	移种	yi2 zhong3	-1.2983
+W	移种	yi2 zhong4	-0.3188
+W	已为	yi3 wei4	-0.9063
+W	已为	yi3 wei2	-0.5175
+W	以行	yi3 xing2	-0.2231
+W	以行	yi3 hang2	-1.6094
+W	引着	yin3 zhao2	-12.0
+W	应从	ying1 cong2	-0.0315
+W	应从	ying4 cong2	-3.4738
+W	应还	ying1 huan2	-12.0
+W	应起	ying1 qi3	-0.2231
+W	应起	ying4 qi3	-1.6094
+W	应在	ying1 zai4	-0.0253
+W	应在	ying4 zai4	-3.6889
+W	遇着	yu4 zhao2	-12.0
+W	再别	zai4 bie4	-12.0
+W	再降	zai4 jiang4	-0.0346
+W	再降	zai4 xiang2	-3.3814
+W	再吐	zai4 tu4	-12.0
+W	再为	zai4 wei4	-0.4246
+W	再为	zai4 wei2	-1.0613
+W	暂为	zan4 wei2	-0.0398
+W	暂为	zan4 wei4	-3.2442
+W	乍见	zha4 xian4	-12.0
+W	长得	zhang3 de2	-0.0629
+W	长得	chang2 de2	-2.7969
+W	长胡子	zhang3 hu2 zi3	-12.0
+W	长头发	zhang3 tou2 fa4	-12.0
+W	这行	zhe4 hang2	-0.2046
+W	这行	zhe4 xing2	-1.6874
+W	真为	zhen1 wei4	-2.2256
+W	真为	zhen1 wei2	-0.1143
+W	真应	zhen1 ying1	-0.6931
+W	真应	zhen1 ying4	-0.6931
+W	只为	zhi3 wei4	-0.1791
+W	只为	zhi3 wei2	-1.8079
+W	重在	chong2 zai4	-6.2146
+W	祝嘏	zhu4 jia3	-12.0
+W	转得	zhuan4 de2	-0.1912
+W	转得	zhuan3 de2	-1.7487
+W	转弯子	zhuan4 wan1 zi3	-12.0
+W	尔为	er3 wei2	-0.1672
+W	尔为	er3 wei4	-1.8708
+W	凡为	fan2 wei4	-1.0788
+W	凡为	fan2 wei2	-0.4155
+W	前为	qian2 wei2	-0.1165
+W	前为	qian2 wei4	-2.2073
+W	宜为	yi2 wei2	-0.0998
+W	宜为	yi2 wei4	-2.3539
+W	强为	qiang3 wei2	-12.0
+W	强为之	qiang3 wei2 zhi1	-12.0
+W	还够	huan2 gou4	-12.0
+W	那卷	na4 juan3	-0.9163
+W	那卷	na4 juan4	-0.5108
+W	都应	dou1 ying1	-0.0111
+W	都应	dou1 ying4	-4.5099
+W	都载	dou1 zai4	-12.0
+W	都保	du1 bao3	-1.7779
+W	都保	dou1 bao3	-0.1851
+W	都管	du1 guan3	-0.6931
+W	都管	dou1 guan3	-0.6931
+W	宁长	ning4 zhang3	-12.0
+W	宁小姐	ning4 xiao3 jie3	-12.0
+W	当得	dang1 de2	-0.2282
+W	当得	dang4 de2	-1.5896
+W	结满	jie1 man3	-0.1109
+W	结满	jie2 man3	-2.2538
+W	仅供	jin3 gong1	-0.3552
+W	仅供	jin3 gong4	-1.2073
+W	褪尽	tun4 jin4	-12.0
+W	家累	jia1 lei4	-12.0
+W	扛着	gang1 zhe5	-12.0
+W	税卡	shui4 ka3	-12.0
+W	耙地	ba4 di4	-12.0
+W	背吧	bei1 ba5	-12.0
+W	别教	bie2 jiao1	-12.0
+W	待转	dai4 zhuan4	-12.0
+W	调给	tiao2 gei3	-12.0
+W	都奔	dou1 ben4	-12.0
+W	都好	dou1 hao4	-12.0
+W	都散	dou1 san3	-12.0
+W	都吐	dou1 tu3	-12.0
+W	都为	dou1 wei4	-1.313
+W	都为	dou1 wei2	-0.3133
+W	分载	fen1 zai4	-1.0996
+W	分载	fen1 zai3	-0.405
+
+# C<TAB>字<TAB>拼写<TAB>分值 / W<TAB>词<TAB>空格拼写<TAB>分值
+# 值 = ln P(拼写|字/词)；同一字/词的多条读音去掉声调后合并（概率相加）。
+# 由带调表投影生成；与输入编码相关：全拼只剩声韵信息。
+# 生效：改完删除 beam_lex.bin 并重启 WeaselServer（缓存含本表签名）。
+C	的	di	-12.0
+C	了	le	-0.0064
+C	了	liao	-5.0515
+C	和	he	-0.0498
+C	和	hu	-7.6009
+C	和	huo	-3.0345
+C	一	heng	-12.0
+C	这	zhei	-12.0
+C	地	di	-0.715
+C	地	de	-0.6718
+C	着	zhe	-0.0335
+C	着	zhao	-5.5215
+C	着	zhuo	-3.5439
+C	说	shui	-12.0
+C	说	yue	-12.0
+C	都	dou	-0.0095
+C	都	du	-4.6565
+C	种	chong	-12.0
+C	还	hai	-0.0181
+C	还	huan	-4.023
+C	大	dai	-12.0
+C	得	de	-0.0354
+C	得	dei	-3.3581
+C	那	nei	-12.0
+C	那	ne	-12.0
+C	会	kuai	-12.0
+C	给	gei	-0.0364
+C	给	ji	-3.3326
+C	其	ji	-12.0
+C	将	qiang	-12.0
+C	长	chang	-0.4641
+C	长	zhang	-0.9907
+C	没	mei	-0.0164
+C	没	mo	-4.1166
+C	家	jie	-12.0
+C	见	xian	-12.0
+C	无	mo	-12.0
+C	谁	shui	-12.0
+C	曾	ceng	-0.0163
+C	曾	zeng	-4.1227
+C	句	gou	-12.0
+C	数	shuo	-12.0
+C	便	pian	-12.0
+C	哪	ne	-12.0
+C	哪	nei	-12.0
+C	哪	nai	-12.0
+C	强	jiang	-12.0
+C	行	xing	-0.0551
+C	行	hang	-2.9262
+C	行	heng	-12.0
+C	重	zhong	-0.5539
+C	重	chong	-0.855
+C	万	mo	-12.0
+C	红	gong	-12.0
+C	派	pa	-12.0
+C	若	re	-12.0
+C	厂	an	-12.0
+C	底	de	-12.0
+C	期	ji	-12.0
+C	角	jiao	-0.2779
+C	角	jue	-1.4163
+C	朝	chao	-0.0929
+C	朝	zhao	-2.4225
+C	差	cha	-0.0682
+C	差	chai	-2.7196
+C	差	ci	-12.0
+C	脚	jue	-12.0
+C	车	ju	-7.2644
+C	烟	yin	-12.0
+C	单	chan	-12.0
+C	率	lv	-0.6929
+C	率	shuai	-0.6933
+C	呵	a	-12.0
+C	呵	ke	-12.0
+C	且	ju	-12.0
+C	弄	nong	-0.0551
+C	弄	long	-2.9262
+C	落	luo	-0.125
+C	落	la	-2.3026
+C	落	lao	-4.0456
+C	系	xi	-0.049
+C	系	ji	-3.0407
+C	南	na	-12.0
+C	般	bo	-12.0
+C	般	pan	-12.0
+C	读	dou	-12.0
+C	合	ge	-12.0
+C	叶	xie	-12.0
+C	咱	za	-12.0
+C	戏	hu	-12.0
+C	石	shi	-0.032
+C	石	dan	-3.4578
+C	血	xue	-0.0455
+C	血	xie	-3.1123
+C	传	chuan	-0.8153
+C	传	zhuan	-0.5843
+C	色	shai	-12.0
+C	圈	quan	-0.0105
+C	圈	juan	-4.5659
+C	么	ma	-12.0
+C	么	yao	-12.0
+C	食	si	-12.0
+C	食	yi	-12.0
+C	氏	zhi	-12.0
+C	觉	jue	-0.08
+C	觉	jiao	-2.5652
+C	藏	cang	-0.4918
+C	藏	zang	-0.9455
+C	核	hu	-12.0
+C	广	an	-12.0
+C	价	jie	-12.0
+C	薄	bo	-1.4431
+C	薄	bao	-0.2694
+C	顿	du	-12.0
+C	尺	che	-12.0
+C	鸟	diao	-12.0
+C	调	tiao	-1.9038
+C	调	diao	-0.1613
+C	乐	le	-0.4266
+C	乐	yue	-1.0576
+C	乐	lao	-12.0
+C	绿	lu	-12.0
+C	亲	qing	-12.0
+C	似	shi	-12.0
+C	吓	he	-5.684
+C	乘	sheng	-12.0
+C	夹	ga	-12.0
+C	提	di	-12.0
+C	浅	jian	-12.0
+C	劲	jin	-0.3534
+C	劲	jing	-1.2117
+C	盛	cheng	-1.7361
+C	盛	sheng	-0.1938
+C	露	lu	-0.1342
+C	露	lou	-2.0747
+C	冒	mo	-12.0
+C	恶	e	-0.0548
+C	恶	wu	-2.9337
+C	折	zhe	-0.6757
+C	折	she	-0.7107
+C	哦	e	-12.0
+C	齐	ji	-12.0
+C	洞	tong	-12.0
+C	丁	zheng	-12.0
+C	侧	ze	-12.0
+C	侧	zhai	-12.0
+C	谷	yu	-12.0
+C	俩	liang	-12.0
+C	胖	pan	-12.0
+C	校	xiao	-0.0423
+C	校	jiao	-3.1845
+C	抹	ma	-12.0
+C	嗯	en	-12.0
+C	汤	shang	-12.0
+C	蛇	yi	-12.0
+C	陆	lu	-0.0138
+C	陆	liu	-4.2904
+C	扎	zha	-0.0108
+C	扎	za	-4.5469
+C	埋	man	-12.0
+C	弹	dan	-0.3801
+C	弹	tan	-1.1514
+C	著	zhuo	-12.0
+C	著	zhe	-12.0
+C	畜	chu	-0.0585
+C	畜	xu	-2.8682
+C	壳	qiao	-12.0
+C	思	sai	-12.0
+C	术	zhu	-12.0
+C	降	jiang	-0.4316
+C	降	xiang	-1.0484
+C	缩	su	-12.0
+C	冯	ping	-12.0
+C	奇	qi	-0.1571
+C	奇	ji	-1.9283
+C	塞	se	-12.0
+C	育	yo	-12.0
+C	撒	sa	-0.6933
+C	佛	fu	-12.0
+C	幢	chuang	-12.0
+C	臭	xiu	-12.0
+C	脉	mo	-12.0
+C	咳	ke	-0.0147
+C	咳	hai	-4.2267
+C	否	pi	-12.0
+C	呐	ne	-12.0
+C	伯	bai	-12.0
+C	嘿	mo	-12.0
+C	唔	en	-12.0
+C	唔	wu	-12.0
+C	咽	ye	-12.0
+C	邪	ye	-12.0
+C	臂	bei	-12.0
+C	扁	pian	-12.0
+C	卡	ka	-0.4627
+C	卡	qia	-0.9932
+C	铅	yan	-12.0
+C	沈	chen	-12.0
+C	颈	geng	-12.0
+C	摩	ma	-12.0
+C	咋	ze	-12.0
+C	咋	zha	-12.0
+C	拾	she	-12.0
+C	络	lao	-12.0
+C	兹	ci	-12.0
+C	嗨	hei	-12.0
+C	砌	qie	-12.0
+C	迫	pai	-12.0
+C	识	zhi	-12.0
+C	嵌	kan	-12.0
+C	谜	mei	-12.0
+C	扒	ba	-0.9824
+C	扒	pa	-0.469
+C	遗	wei	-12.0
+C	嚼	jue	-12.0
+C	呗	bai	-12.0
+C	陶	yao	-12.0
+C	仇	qiu	-12.0
+C	模	mo	-0.1133
+C	模	mu	-2.234
+C	宿	su	-0.2101
+C	宿	xiu	-1.6634
+C	削	xue	-0.2852
+C	削	xiao	-1.3939
+C	剥	bo	-2.6593
+C	剥	bao	-0.0726
+C	倘	chang	-12.0
+C	爪	zhua	-3.3242
+C	爪	zhao	-0.0367
+C	虾	ha	-12.0
+C	刨	pao	-0.572
+C	刨	bao	-0.831
+C	衰	cui	-12.0
+C	粥	yu	-12.0
+C	缴	zhuo	-12.0
+C	屯	zhun	-12.0
+C	柜	ju	-12.0
+C	殖	shi	-12.0
+C	栖	xi	-12.0
+C	驮	duo	-12.0
+C	於	wu	-12.0
+C	参	can	-0.112
+C	参	shen	-2.2443
+C	参	cen	-12.0
+C	剿	chao	-12.0
+C	拽	ye	-12.0
+C	蜡	zha	-12.0
+C	扳	pan	-12.0
+C	颤	zhan	-12.0
+C	禅	shan	-12.0
+C	暴	pu	-12.0
+C	卒	cu	-12.0
+C	癞	la	-12.0
+C	喏	re	-12.0
+C	卜	bo	-12.0
+C	革	ji	-12.0
+C	佃	tian	-12.0
+C	艾	yi	-12.0
+C	仔	zai	-0.0471
+C	仔	zi	-3.0791
+C	捋	lv	-0.4946
+C	捋	luo	-0.9411
+C	涡	guo	-12.0
+C	磅	pang	-12.0
+C	撮	cuo	-0.3811
+C	撮	zuo	-1.1492
+C	辟	pi	-0.2308
+C	辟	bi	-1.5794
+C	龟	jun	-12.0
+C	龟	qiu	-12.0
+C	喔	o	-0.0157
+C	喔	wo	-4.1605
+C	蔓	man	-12.0
+C	轧	ya	-0.1625
+C	轧	ga	-2.3026
+C	轧	zha	-2.9957
+C	雀	qiao	-12.0
+C	俞	shu	-12.0
+C	什	shen	-12.0
+C	勒	le	-0.2787
+C	勒	lei	-1.4139
+C	腊	xi	-12.0
+C	纤	qian	-12.0
+C	朴	pu	-0.9221
+C	朴	piao	-0.6068
+C	朴	po	-2.8612
+C	柏	bo	-12.0
+C	娜	nuo	-12.0
+C	敦	dui	-12.0
+C	拓	tuo	-0.1412
+C	拓	ta	-2.0272
+C	泊	po	-6.5713
+C	契	xie	-12.0
+C	溃	hui	-12.0
+C	胳	ga	-12.0
+C	碌	liu	-12.0
+C	刹	cha	-0.2005
+C	刹	sha	-1.7054
+C	榜	peng	-12.0
+C	厦	xia	-1.8656
+C	厦	sha	-0.1682
+C	殷	yan	-12.0
+C	巷	hang	-12.0
+C	咯	lo	-0.3567
+C	咯	ge	-1.6094
+C	咯	ka	-2.3026
+C	咯	luo	-12.0
+C	嘲	zhao	-12.0
+C	吱	zhi	-0.1054
+C	吱	zi	-2.3026
+C	埔	bu	-12.0
+C	匙	shi	-12.0
+C	裳	shang	-12.0
+C	杉	sha	-12.0
+C	椎	chui	-12.0
+C	莎	suo	-12.0
+C	咖	ga	-12.0
+C	豁	hua	-12.0
+C	稽	qi	-12.0
+C	伽	ga	-12.0
+C	伽	qie	-12.0
+C	茄	jia	-12.0
+C	叨	tao	-12.0
+C	喳	cha	-12.0
+C	尉	yu	-12.0
+C	棱	ling	-12.0
+C	姥	mu	-12.0
+C	琢	zuo	-12.0
+C	吭	hang	-12.0
+C	钥	yao	-12.0
+C	蛤	ha	-2.9957
+C	蛤	ge	-0.0513
+C	氓	mang	-12.0
+C	堕	hui	-12.0
+C	瀑	bao	-12.0
+C	蕉	qiao	-12.0
+C	脯	pu	-12.0
+C	咀	zui	-12.0
+C	掺	can	-12.0
+C	掺	shan	-12.0
+C	嚣	ao	-12.0
+C	蛾	yi	-12.0
+C	徊	hui	-12.0
+C	烙	luo	-12.0
+C	呱	gu	-12.0
+C	疟	yao	-12.0
+C	侗	tong	-12.0
+C	栅	shan	-12.0
+C	嗒	ta	-12.0
+C	肋	le	-12.0
+C	纶	guan	-12.0
+C	溺	niao	-12.0
+C	伺	ci	-12.0
+C	浒	xu	-12.0
+C	峙	shi	-12.0
+C	沌	zhuan	-12.0
+C	褪	tui	-0.0684
+C	褪	tun	-2.7166
+C	桔	jie	-12.0
+C	唬	xia	-12.0
+C	拗	niu	-0.0844
+C	拗	ao	-2.5145
+C	辗	nian	-12.0
+C	蚌	beng	-12.0
+C	蕃	fan	-12.0
+C	戌	qu	-12.0
+C	龈	ken	-12.0
+C	曝	pu	-0.1426
+C	曝	bao	-2.0182
+C	僮	tong	-0.023
+C	僮	zhuang	-3.7854
+C	矜	guan	-12.0
+C	矜	qin	-12.0
+C	攒	zan	-0.5108
+C	攒	cuan	-0.9163
+C	荤	xun	-12.0
+C	槛	kan	-0.3079
+C	槛	jian	-1.328
+C	焘	dao	-12.0
+C	槟	bin	-12.0
+C	耙	pa	-0.0075
+C	耙	ba	-4.8929
+C	沓	ta	-0.1023
+C	沓	da	-2.331
+C	掸	dan	-0.2231
+C	掸	shan	-1.6094
+C	侥	yao	-12.0
+C	圩	wei	-0.3166
+C	圩	xu	-1.3042
+C	腌	a	-12.0
+C	褚	zhu	-12.0
+C	缪	miu	-1.2609
+C	缪	miao	-0.3332
+C	缪	mou	-12.0
+C	匮	gui	-12.0
+C	俟	qi	-12.0
+C	铣	xian	-12.0
+C	彷	fang	-12.0
+C	亟	qi	-12.0
+C	裨	pi	-0.254
+C	裨	bi	-1.4948
+C	挝	wo	-0.1431
+C	挝	zhua	-2.0152
+C	喋	zha	-12.0
+C	翟	zhai	-0.1781
+C	翟	di	-1.8134
+C	潦	lao	-12.0
+C	戛	ga	-12.0
+C	蹊	qi	-12.0
+C	桧	hui	-12.0
+C	呷	ga	-12.0
+C	碴	zha	-12.0
+C	诘	ji	-12.0
+C	隽	jun	-12.0
+C	疸	da	-12.0
+C	柞	zha	-12.0
+C	偻	lv	-12.0
+C	湮	yin	-12.0
+C	熨	yu	-12.0
+C	趄	ju	-12.0
+C	崴	wei	-12.0
+C	荠	qi	-12.0
+C	孛	bei	-12.0
+C	茜	qian	-3.11
+C	茜	xi	-0.0456
+C	呲	zi	-12.0
+C	铛	dang	-2.0152
+C	铛	cheng	-0.1431
+C	鲑	xie	-12.0
+C	枸	ju	-12.0
+C	宕	tan	-12.0
+C	奘	zang	-0.6929
+C	奘	zhuang	-0.6933
+C	町	ding	-12.0
+C	浚	xun	-12.0
+C	忪	zhong	-12.0
+C	栎	yue	-12.0
+C	颉	jie	-12.0
+C	忒	te	-12.0
+C	忒	tei	-12.0
+C	鹄	hu	-0.1076
+C	鹄	gu	-2.2828
+C	噌	cheng	-12.0
+C	荥	ying	-12.0
+C	喁	yong	-12.0
+C	苕	tiao	-12.0
+C	挲	sa	-12.0
+C	挲	sha	-12.0
+C	峒	dong	-12.0
+C	郗	chi	-12.0
+C	吡	pi	-12.0
+C	珲	hun	-12.0
+C	澹	tan	-12.0
+C	莞	guan	-12.0
+C	恫	tong	-12.0
+C	铤	ting	-12.0
+C	嗄	sha	-12.0
+C	莘	xin	-12.0
+C	犍	qian	-12.0
+C	孱	can	-12.0
+C	伧	chen	-12.0
+C	鹘	gu	-12.0
+C	陂	pi	-12.0
+C	陂	po	-12.0
+C	钿	dian	-0.042
+C	钿	tian	-3.1917
+C	蓼	lu	-12.0
+C	骠	biao	-12.0
+C	贲	bi	-12.0
+C	貉	hao	-12.0
+C	窨	xun	-12.0
+C	繇	yao	-12.0
+C	繇	zhou	-12.0
+C	湫	qiu	-12.0
+C	夯	ben	-12.0
+C	阚	han	-12.0
+C	恁	nin	-12.0
+C	苣	qu	-12.0
+C	噱	jue	-12.0
+C	筠	jun	-12.0
+C	阏	yan	-12.0
+C	炅	gui	-1.5583
+C	炅	jiong	-0.2364
+C	偈	jie	-12.0
+C	蠼	jue	-12.0
+C	圜	yuan	-12.0
+C	芾	fei	-12.0
+C	莨	lang	-12.0
+C	欹	yi	-12.0
+C	啁	zhao	-12.0
+C	荨	xun	-12.0
+C	歙	xi	-12.0
+C	戆	zhuang	-12.0
+C	阇	du	-12.0
+C	糁	san	-2.0794
+C	糁	shen	-0.1335
+C	乜	mie	-0.0336
+C	乜	nie	-3.4112
+C	圻	yin	-12.0
+C	钯	pa	-12.0
+C	犴	an	-12.0
+C	麇	qun	-12.0
+C	焯	zhuo	-12.0
+C	嘞	le	-12.0
+C	膻	dan	-12.0
+C	柁	duo	-12.0
+C	惝	tang	-12.0
+C	谌	shen	-0.3567
+C	谌	chen	-1.204
+C	峤	jiao	-12.0
+C	砉	xu	-12.0
+C	硌	luo	-12.0
+C	鬲	ge	-12.0
+C	玢	fen	-12.0
+C	掴	guo	-12.0
+C	酢	zuo	-12.0
+C	纥	ge	-12.0
+C	菹	ju	-12.0
+C	粢	zi	-12.0
+C	宓	mi	-12.0
+C	徼	yao	-12.0
+C	裼	ti	-12.0
+C	笮	zuo	-1.8971
+C	笮	ze	-0.1625
+C	隗	kui	-12.0
+C	菀	yu	-12.0
+C	钭	tou	-12.0
+C	欸	ai	-12.0
+C	嗌	yi	-12.0
+C	莩	piao	-12.0
+C	黾	min	-12.0
+C	芫	yan	-12.0
+C	枞	zong	-12.0
+C	嘏	jia	-12.0
+C	靓	jing	-12.0
+C	跞	luo	-12.0
+C	渑	sheng	-12.0
+C	饧	tang	-12.0
+C	杓	shao	-12.0
+C	泺	po	-12.0
+C	慊	qie	-12.0
+C	剡	shan	-12.0
+C	拶	za	-12.0
+C	觜	zui	-12.0
+C	絜	xie	-12.0
+C	尢	wang	-12.0
+C	樘	cheng	-12.0
+C	趵	bo	-12.0
+C	泷	shuang	-12.0
+C	悝	kui	-12.0
+C	坻	di	-12.0
+C	擘	bai	-12.0
+C	锬	xian	-12.0
+C	馇	zha	-12.0
+C	溱	zhen	-12.0
+C	骀	dai	-12.0
+C	郇	huan	-12.0
+C	浍	kuai	-12.0
+C	荑	yi	-12.0
+C	椹	zhen	-12.0
+C	漯	ta	-12.0
+C	鲭	zheng	-12.0
+C	阽	yan	-12.0
+C	葚	ren	-12.0
+C	酾	shai	-12.0
+C	酂	cuan	-12.0
+C	酂	zan	-12.0
+C	芘	pi	-12.0
+C	埏	shan	-12.0
+C	綮	qing	-12.0
+C	蓂	mi	-12.0
+C	瘥	cuo	-12.0
+C	镡	tan	-12.0
+C	镡	chan	-12.0
+C	嘬	chuai	-12.0
+C	蛸	shao	-12.0
+C	螣	te	-12.0
+C	仡	yi	-12.0
+C	哕	hui	-12.0
+C	铊	tuo	-12.0
+C	阘	da	-12.0
+C	蒡	pang	-12.0
+C	廑	jin	-12.0
+C	栝	kuo	-12.0
+C	隩	ao	-12.0
+C	茈	ci	-12.0
+C	薁	yu	-12.0
+C	帱	chou	-0.6929
+C	帱	dao	-0.6933
+C	缲	sao	-12.0
+C	艴	fu	-12.0
+C	佴	er	-12.0
+C	鲌	ba	-12.0
+C	镦	dui	-12.0
+C	穜	zhong	-12.0
+C	玟	min	-12.0
+C	葰	suo	-12.0
+C	蝤	you	-12.0
+C	胲	gai	-12.0
+C	菉	lv	-12.0
+C	耏	nai	-12.0
+C	铻	yu	-12.0
+C	饹	le	-12.0
+C	垌	tong	-12.0
+C	蹢	zhi	-12.0
+C	磏	qian	-12.0
+C	鲗	zei	-12.0
+C	酦	fa	-12.0
+C	虷	gan	-12.0
+C	豸	zhai	-12.0
+C	媞	ti	-12.0
+C	孖	zi	-1.0648
+C	孖	ma	-0.4228
+C	嚄	o	-12.0
+C	俶	ti	-12.0
+C	偲	si	-12.0
+C	崚	ling	-12.0
+C	玹	xuan	-0.3023
+C	玹	xian	-1.3436
+C	畬	yu	-0.1027
+C	畬	she	-2.3269
+C	婼	chuo	-12.0
+C	啴	tan	-12.0
+C	扞	gan	-12.0
+C	楯	dun	-12.0
+C	尨	meng	-12.0
+C	廆	gui	-12.0
+C	氿	jiu	-12.0
+C	柷	chu	-12.0
+C	昳	yi	-12.0
+C	瑱	zhen	-1.6094
+C	瑱	tian	-0.2231
+C	妧	wan	-12.0
+C	涴	yuan	-12.0
+C	倞	liang	-12.0
+C	亹	men	-12.0
+C	咥	xi	-12.0
+C	枹	fu	-12.0
+C	棓	bang	-12.0
+C	挼	ruo	-12.0
+C	埫	shang	-12.0
+C	欻	xu	-12.0
+C	杻	niu	-12.0
+C	椑	bei	-12.0
+C	玚	chang	-12.0
+C	焌	jun	-1.3863
+C	焌	qu	-0.2877
+C	擿	zhi	-12.0
+C	桲	po	-12.0
+C	掞	yan	-0.6929
+C	掞	shan	-0.6933
+C	圌	chuan	-12.0
+C	栟	bing	-12.0
+C	梣	qin	-12.0
+C	棽	chen	-12.0
+C	杕	duo	-12.0
+C	搒	bang	-2.3026
+C	搒	peng	-0.1054
+C	佁	chi	-12.0
+C	漴	shuang	-12.0
+C	茋	zhi	-12.0
+C	浰	lian	-12.0
+C	岨	qu	-12.0
+C	伭	xuan	-12.0
+C	坋	fen	-12.0
+C	呇	qi	-12.0
+C	漦	chi	-12.0
+C	恔	xiao	-12.0
+C	𦝼	lv	-12.0
+C	寁	jie	-12.0
+C	嵅	dang	-12.0
+C	嵅	han	-12.0
+C	媆	nen	-12.0
+C	烻	shan	-12.0
+C	卬	yang	-12.0
+C	鿎	ta	-12.0
+C	𦰡	nuo	-12.0
+C	𫭟	ou	-12.0
+C	𬍡	dang	-12.0
+C	𬘭	lin	-12.0
+C	𬭚	chun	-12.0
+C	𬭬	hui	-12.0
+W	便宜	bian yi	-12.0
+W	不得	bu dei	-12.0
+W	同行	tong hang	-0.251
+W	同行	tong xing	-1.5051
+W	下行	xia xing	-0.3355
+W	下行	xia hang	-1.2553
+W	一行	yi hang	-2.2634
+W	一行	yi xing	-0.1098
+W	罢了	ba le	-12.0
+W	出血	chu xie	-0.0263
+W	出血	chu xue	-3.6497
+W	温和	wen huo	-12.0
+W	标的	biao di	-0.3133
+W	标的	biao de	-1.313
+W	上行	shang xing	-0.7402
+W	上行	shang hang	-0.6482
+W	大都	da dou	-1.4065
+W	大都	da du	-0.281
+W	大夫	da fu	-6.9078
+W	标识	biao shi	-12.0
+W	下调	xia tiao	-0.1009
+W	下调	xia diao	-2.3434
+W	穿着	chuan zhe	-1.2242
+W	穿着	chuan zhuo	-0.3481
+W	还给	huan gei	-3.0366
+W	还给	hai gei	-0.0492
+W	落下	luo xia	-3.442
+W	落下	la xia	-0.0325
+W	上调	shang tiao	-0.2771
+W	上调	shang diao	-1.4188
+W	琢磨	zuo mo	-3.4112
+W	琢磨	zhuo mo	-0.0336
+W	五行	wu xing	-2.386
+W	五行	wu hang	-0.0965
+W	大王	da wang	-1.8643
+W	大王	dai wang	-0.1684
+W	澄清	deng qing	-12.0
+W	重装	chong zhuang	-0.4604
+W	重装	zhong zhuang	-0.997
+W	长长	chang chang	-0.0356
+W	长长	zhang chang	-3.3524
+W	长长	zhang zhang	-12.0
+W	重重	zhong zhong	-12.0
+W	变色	bian shai	-5.8091
+W	外传	wai zhuan	-0.1278
+W	外传	wai chuan	-2.1203
+W	补给	bu gei	-6.9078
+W	连着	lian zhe	-0.007
+W	连着	lian zhao	-4.9618
+W	用车	yong ju	-12.0
+W	调配	diao pei	-0.4976
+W	调配	tiao pei	-0.9365
+W	多重	duo chong	-0.0151
+W	多重	duo zhong	-4.1997
+W	密钥	mi yao	-5.8091
+W	没落	mei luo	-12.0
+W	长者	zhang zhe	-0.0161
+W	长者	chang zhe	-4.1352
+W	本色	ben shai	-12.0
+W	得了	de le	-0.0141
+W	得了	de liao	-4.2687
+W	长腿	zhang tui	-12.0
+W	马尾	ma yi	-12.0
+W	朝阳	zhao yang	-0.837
+W	朝阳	chao yang	-0.5674
+W	机长	ji zhang	-0.009
+W	机长	ji chang	-4.7105
+W	上色	shang shai	-12.0
+W	民调	min tiao	-12.0
+W	沉着	chen zhe	-5.8091
+W	附着	fu zhuo	-0.006
+W	附着	fu zhe	-5.116
+W	重用	zhong yong	-0.1278
+W	重用	chong yong	-2.1203
+W	鼻塞	bi sai	-12.0
+W	丁丁	zheng zheng	-12.0
+W	横行	heng xing	-0.0715
+W	横行	heng hang	-2.6736
+W	褪色	tui se	-5.116
+W	褪色	tui shai	-0.006
+W	总长	zong chang	-0.7032
+W	总长	zong zhang	-0.6832
+W	攒钱	zan qian	-0.0202
+W	攒钱	cuan qian	-3.912
+W	舰长	jian zhang	-0.0387
+W	舰长	jian chang	-3.2702
+W	口角	kou jue	-0.009
+W	口角	kou jiao	-4.7105
+W	长尾	zhang wei	-12.0
+W	随行	sui hang	-6.9078
+W	六合	liu ge	-12.0
+W	此行	ci xing	-0.0263
+W	此行	ci hang	-3.6497
+W	都会	dou hui	-0.6143
+W	都会	du hui	-0.7787
+W	车长	che chang	-2.577
+W	车长	che zhang	-0.079
+W	剥皮	bo pi	-12.0
+W	成行	cheng xing	-2.025
+W	成行	cheng hang	-0.1416
+W	总行	zong xing	-6.9078
+W	人行	ren hang	-2.9188
+W	人行	ren xing	-0.0555
+W	衣裳	yi shang	-0.0899
+W	衣裳	yi chang	-2.4534
+W	相称	xiang cheng	-3.5066
+W	相称	xiang chen	-0.0305
+W	便便	bian bian	-12.0
+W	传中	chuan zhong	-0.3052
+W	传中	zhuan zhong	-1.3356
+W	落空	la kong	-12.0
+W	乐山	yao shan	-12.0
+W	尿尿	niao niao	-0.0131
+W	尿尿	niao sui	-4.3428
+W	浅浅	jian jian	-12.0
+W	盛放	cheng fang	-12.0
+W	咱家	zan jia	-12.0
+W	海都	hai du	-0.1087
+W	海都	hai dou	-2.273
+W	重音	zhong yin	-0.0387
+W	重音	chong yin	-3.2702
+W	娜娜	nuo nuo	-12.0
+W	长毛	zhang mao	-2.0557
+W	长毛	chang mao	-0.137
+W	边长	bian zhang	-5.2983
+W	重读	zhong du	-6.2146
+W	左传	zuo zhuan	-0.1256
+W	左传	zuo chuan	-2.1371
+W	毛呢	mao ne	-12.0
+W	次长	ci zhang	-0.0998
+W	次长	ci chang	-2.3539
+W	种姓	chong xing	-12.0
+W	辟邪	bi xie	-12.0
+W	直行	zhi xing	-0.145
+W	直行	zhi hang	-2.0025
+W	喜乐	xi yue	-12.0
+W	迫降	po jiang	-0.0356
+W	迫降	po xiang	-3.3524
+W	系带	xi dai	-0.6992
+W	系带	ji dai	-0.6872
+W	得救	dei jiu	-12.0
+W	发卡	fa qia	-12.0
+W	找着	zhao zhao	-12.0
+W	吱吱	zi zi	-12.0
+W	齐齐	zhai zhai	-12.0
+W	单行	dan xing	-0.1578
+W	单行	dan hang	-1.9241
+W	测度	ce du	-6.9078
+W	的哥	di ge	-1.5418
+W	的哥	de ge	-0.2408
+W	绿营	lu ying	-12.0
+W	太行	tai hang	-0.0161
+W	太行	tai xing	-4.1352
+W	可得	ke dei	-12.0
+W	朴树	pu shu	-0.8723
+W	朴树	po shu	-0.5413
+W	道行	dao heng	-12.0
+W	抹掉	ma diao	-12.0
+W	不了	bu le	-12.0
+W	重拍	zhong pai	-6.9078
+W	挖角	wa jiao	-12.0
+W	顿顿	zhun zhun	-12.0
+W	调出	diao chu	-0.0429
+W	调出	tiao chu	-3.1701
+W	公差	gong cha	-0.19
+W	公差	gong chai	-1.7545
+W	花都	hua du	-0.1427
+W	花都	hua dou	-2.0174
+W	河长	he chang	-0.0101
+W	河长	he zhang	-4.6052
+W	串行	chuan xing	-1.168
+W	串行	chuan hang	-0.3725
+W	得胜	dei sheng	-12.0
+W	调拨	diao bo	-3.1011
+W	调拨	tiao bo	-0.046
+W	落子	lao zi	-0.0111
+W	落子	luo zi	-4.5099
+W	创见	chuang xian	-12.0
+W	校考	jiao kao	-2.6451
+W	校考	xiao kao	-0.0736
+W	露点	lou dian	-12.0
+W	调到	tiao dao	-5.2983
+W	出车	chu ju	-12.0
+W	调高	tiao gao	-0.1439
+W	调高	diao gao	-2.0099
+W	减重	jian chong	-6.2146
+W	长脸	zhang lian	-12.0
+W	差事	cha shi	-5.2983
+W	行行	xing xing	-12.0
+W	茜茜	qian qian	-12.0
+W	掌掴	zhang guai	-3.5756
+W	掌掴	zhang guo	-0.0284
+W	句点	gou dian	-12.0
+W	露头	lou tou	-12.0
+W	呱呱	gu gu	-12.0
+W	遗赠	wei zeng	-12.0
+W	四行	si xing	-12.0
+W	行道	xing dao	-0.1098
+W	行道	hang dao	-2.2634
+W	车马	ju ma	-5.5215
+W	打的	da di	-1.8326
+W	打的	da de	-0.1744
+W	没入	mei ru	-5.8091
+W	必得	bi de	-0.006
+W	必得	bi dei	-5.116
+W	藏人	cang ren	-2.0875
+W	藏人	zang ren	-0.1324
+W	调低	tiao di	-0.1672
+W	调低	diao di	-1.8708
+W	大都会	da dou hui	-12.0
+W	摩挲	ma sa	-12.0
+W	脱壳	tuo ke	-12.0
+W	杉木	sha mu	-12.0
+W	黏着	nian zhe	-12.0
+W	得宠	dei chong	-12.0
+W	得标	dei biao	-12.0
+W	频数	pin shuo	-12.0
+W	重活	zhong huo	-0.965
+W	重活	chong huo	-0.4797
+W	美的	mei de	-0.2282
+W	美的	mei di	-1.5896
+W	速降	su xiang	-12.0
+W	端的	duan di	-0.4401
+W	端的	duan de	-1.0328
+W	作乐	zuo le	-1.3665
+W	作乐	zuo yue	-0.2944
+W	陶陶	dao dao	-12.0
+W	陶陶	yao yao	-12.0
+W	出圈	chu quan	-0.046
+W	出圈	chu juan	-3.1011
+W	垫圈	dian juan	-12.0
+W	藏经	zang jing	-0.0987
+W	藏经	cang jing	-2.3645
+W	削掉	xiao diao	-3.7723
+W	削掉	xue diao	-0.0233
+W	选角	xuan jue	-0.0726
+W	选角	xuan jiao	-2.6593
+W	正着	zheng zhao	-0.0346
+W	正着	zheng zhe	-3.3814
+W	我行	wo hang	-1.1777
+W	我行	wo xing	-0.3682
+W	了了	liao liao	-0.8747
+W	了了	liao le	-0.5396
+W	重犯	zhong fan	-0.0222
+W	重犯	chong fan	-3.8167
+W	重唱	zhong chang	-12.0
+W	立传	li zhuan	-0.4463
+W	立传	li chuan	-1.0217
+W	圈住	juan zhu	-12.0
+W	系系	ji ji	-12.0
+W	行社	hang she	-3.2968
+W	行社	xing she	-0.0377
+W	长牙	zhang ya	-4.9618
+W	长牙	chang ya	-0.007
+W	长尾巴	zhang wei ba	-12.0
+W	抢行	qiang hang	-12.0
+W	剥壳	bo ke	-12.0
+W	支着	zhi zhao	-12.0
+W	万合	wan ge	-12.0
+W	反角	fan jue	-2.9375
+W	反角	fan jiao	-0.0545
+W	降于	jiang yu	-0.0877
+W	降于	xiang yu	-2.4769
+W	系上	ji shang	-0.578
+W	系上	xi shang	-0.8233
+W	长直	zhang zhi	-12.0
+W	吱吱声	zi zi sheng	-12.0
+W	水都	shui du	-2.9759
+W	水都	shui dou	-0.0523
+W	别传	bie zhuan	-0.2575
+W	别传	bie chuan	-1.4828
+W	天都	tian du	-1.5465
+W	天都	tian dou	-0.2395
+W	不着	bu zhao	-0.0866
+W	不着	bu zhuo	-2.4889
+W	楼长	lou zhang	-0.8119
+W	楼长	lou chang	-0.587
+W	高车	gao ju	-12.0
+W	既得	ji dei	-12.0
+W	幢幢	zhuang zhuang	-12.0
+W	淫乐	yin yue	-12.0
+W	不调	bu tiao	-0.5639
+W	不调	bu diao	-0.8416
+W	重听	chong ting	-0.4927
+W	重听	zhong ting	-0.9442
+W	藏刀	zang dao	-2.3539
+W	藏刀	cang dao	-0.0998
+W	长头	chang tou	-0.006
+W	长头	zhang tou	-5.116
+W	库藏	ku cang	-0.007
+W	库藏	ku zang	-4.9618
+W	重行	chong xing	-0.0954
+W	重行	chong hang	-12.0
+W	重行	zhong xing	-2.3969
+W	相属	xiang shu	-12.0
+W	重者	zhong zhe	-0.0111
+W	重者	chong zhe	-4.5099
+W	伯子	bai zi	-12.0
+W	长角	zhang jiao	-12.0
+W	度人	duo ren	-1.5559
+W	度人	du ren	-0.237
+W	卡盘	ka pan	-12.0
+W	剥掉	bo diao	-12.0
+W	调为	tiao wei	-12.0
+W	长脚	zhang jiao	-5.8091
+W	尾行	wei xing	-0.1508
+W	尾行	wei hang	-1.9661
+W	越调	yue diao	-0.0111
+W	越调	yue tiao	-4.5099
+W	没顶	mo ding	-12.0
+W	调来	tiao lai	-6.9078
+W	中乐	zhong le	-0.5379
+W	中乐	zhong yue	-0.8771
+W	调班	tiao ban	-12.0
+W	重文	chong wen	-0.1043
+W	重文	zhong wen	-2.3126
+W	左行	zuo xing	-0.0672
+W	左行	zuo hang	-2.7334
+W	单姓	shan xing	-12.0
+W	花呢	hua ne	-12.0
+W	冷调	leng diao	-0.091
+W	冷调	leng tiao	-2.4418
+W	三乐	san le	-0.0943
+W	三乐	san yue	-2.4079
+W	九合	jiu ge	-12.0
+W	慢调	man diao	-0.1177
+W	慢调	man tiao	-2.1982
+W	一系	yi ji	-12.0
+W	三省	san sheng	-1.0356
+W	三省	san xing	-0.4385
+W	扎起	za qi	-12.0
+W	银都	yin du	-0.4959
+W	银都	yin dou	-0.939
+W	多行	duo hang	-0.3341
+W	多行	duo xing	-1.2588
+W	可调	ke tiao	-0.0801
+W	可调	ke diao	-2.5639
+W	长点	zhang dian	-12.0
+W	喁喁	yu yu	-12.0
+W	联属	lian zhu	-12.0
+W	轧平	ya ping	-0.6931
+W	轧平	zha ping	-0.6931
+W	正角	zheng jue	-3.6497
+W	正角	zheng jiao	-0.0263
+W	塞门	se men	-12.0
+W	还朝	huan chao	-5.5215
+W	长有	zhang you	-3.0159
+W	长有	chang you	-0.0502
+W	兰若	lan re	-12.0
+W	取给	qu gei	-1.0498
+W	取给	qu ji	-0.4308
+W	办差	ban chai	-0.0608
+W	办差	ban cha	-2.8302
+W	长穗	zhang sui	-12.0
+W	得用	dei yong	-0.9113
+W	得用	de yong	-0.5142
+W	调去	tiao qu	-12.0
+W	调至	diao zhi	-0.0131
+W	调至	tiao zhi	-4.3428
+W	蛇蛇	yi yi	-12.0
+W	粘着	zhan zhe	-12.0
+W	粘着	nian zhe	-12.0
+W	乌氏	wu zhi	-12.0
+W	圈起来	juan qi lai	-12.0
+W	家翁	gu weng	-12.0
+W	偷着	tou zhao	-12.0
+W	全重	quan zhong	-0.046
+W	全重	quan chong	-3.1011
+W	系住	ji zhu	-0.2705
+W	系住	xi zhu	-1.4397
+W	大率	da lv	-12.0
+W	调得	tiao de	-1.1907
+W	调得	diao de	-0.3624
+W	龙藏	long zang	-3.8632
+W	龙藏	long cang	-0.0212
+W	重到	zhong dao	-0.0629
+W	重到	chong dao	-2.7969
+W	还以	huan yi	-6.9078
+W	调过来	tiao guo lai	-12.0
+W	调人	diao ren	-0.0346
+W	调人	tiao ren	-3.3814
+W	调准	tiao zhun	-0.2083
+W	调准	diao zhun	-1.6713
+W	没过	mo guo	-12.0
+W	不露	bu lou	-1.4961
+W	不露	bu lu	-0.2536
+W	系紧	ji jin	-0.3313
+W	系紧	xi jin	-1.2658
+W	点着	dian zhao	-1.0106
+W	点着	dian zhe	-0.4526
+W	乱调	luan tiao	-12.0
+W	累着	lei zhao	-12.0
+W	摸着	mo zhao	-12.0
+W	重迁	zhong qian	-12.0
+W	才调	cai diao	-0.045
+W	才调	cai tiao	-3.1236
+W	调过	tiao guo	-0.9808
+W	调过	diao guo	-0.47
+W	调来调去	tiao lai tiao qu	-12.0
+W	全行	quan xing	-0.6792
+W	全行	quan hang	-0.7072
+W	暂调	zan tiao	-12.0
+W	之长	zhi chang	-0.2307
+W	之长	zhi zhang	-1.5799
+W	不折	bu zhe	-1.5325
+W	不折	bu she	-0.2433
+W	乐者	le zhe	-0.3369
+W	乐者	yue zhe	-1.2518
+W	不降	bu jiang	-0.5465
+W	不降	bu xiang	-0.8651
+W	不落	bu luo	-0.1972
+W	不落	bu la	-1.7204
+W	不省	bu xing	-0.4246
+W	不省	bu sheng	-1.0613
+W	不长	bu chang	-0.0315
+W	不长	bu zhang	-3.4738
+W	不重	bu zhong	-0.3079
+W	不重	bu chong	-1.328
+W	打着	da zhao	-5.5215
+W	调过去	tiao guo qu	-12.0
+W	调回来	tiao hui lai	-12.0
+W	调回去	tiao hui qu	-12.0
+W	都得	dou dei	-1.3704
+W	都得	dou de	-0.293
+W	都调	dou tiao	-12.0
+W	都降	dou xiang	-12.0
+W	都重	dou zhong	-0.1177
+W	都重	dou chong	-2.1982
+W	该卡	gai ka	-0.0619
+W	该卡	gai qia	-2.8134
+W	盖姓	ge xing	-12.0
+W	掴耳光	guo er guang	-12.0
+W	还报	huan bao	-0.5978
+W	还报	hai bao	-0.7985
+W	还调	hai diao	-0.0866
+W	还调	hai tiao	-2.4889
+W	捡着	jian zhao	-12.0
+W	井干	jing han	-12.0
+W	连轧	lian ya	-12.0
+W	轮着	lun zhao	-12.0
+W	落在	luo zai	-0.5108
+W	落在	la zai	-0.9163
+W	略长	lve chang	-0.0212
+W	略长	lve zhang	-3.8632
+W	那行	na xing	-1.6094
+W	那行	na hang	-0.2231
+W	乃见	nai xian	-12.0
+W	拟调	ni diao	-0.1177
+W	拟调	ni tiao	-2.1982
+W	圈进	juan jin	-12.0
+W	圈起	quan qi	-0.0346
+W	圈起	juan qi	-3.3814
+W	全得	quan dei	-12.0
+W	全落	quan luo	-0.6931
+W	全落	quan la	-0.6931
+W	烧着	shao zhe	-0.6088
+W	烧着	shao zhao	-0.7853
+W	少调	shao tiao	-12.0
+W	所拓	suo ta	-12.0
+W	所着	suo zhao	-12.0
+W	五伯	wu ba	-12.0
+W	先调	xian diao	-0.0608
+W	先调	xian tiao	-2.8302
+W	行前	xing qian	-0.0943
+W	行前	hang qian	-2.4079
+W	轧上	ya shang	-12.0
+W	一撮	yi cuo	-0.196
+W	一撮	yi zuo	-1.726
+W	一得	yi dei	-12.0
+W	一日之长	yi ri zhi zhang	-12.0
+W	一校	yi xiao	-0.0243
+W	一校	yi jiao	-3.7297
+W	以行	yi xing	-0.2231
+W	以行	yi hang	-1.6094
+W	引着	yin zhao	-12.0
+W	应还	ying huan	-12.0
+W	遇着	yu zhao	-12.0
+W	再降	zai jiang	-0.0346
+W	再降	zai xiang	-3.3814
+W	乍见	zha xian	-12.0
+W	长得	zhang de	-0.0629
+W	长得	chang de	-2.7969
+W	长胡子	zhang hu zi	-12.0
+W	长头发	zhang tou fa	-12.0
+W	这行	zhe hang	-0.2046
+W	这行	zhe xing	-1.6874
+W	重在	chong zai	-6.2146
+W	祝嘏	zhu jia	-12.0
+W	还够	huan gou	-12.0
+W	都保	du bao	-1.7779
+W	都保	dou bao	-0.1851
+W	都管	du guan	-0.6931
+W	都管	dou guan	-0.6931
+W	宁长	ning zhang	-12.0
+W	褪尽	tun jin	-12.0
+W	扛着	gang zhe	-12.0
+W	税卡	shui ka	-12.0
+W	耙地	ba di	-12.0
+W	调给	tiao gei	-12.0

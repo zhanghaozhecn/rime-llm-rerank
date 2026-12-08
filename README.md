@@ -48,12 +48,19 @@
 >   才做投影过滤——粤拼等带调异体系不套普通话读音集。
 >   已知边界：插件版无 RimeLattice，带调方案的**调键打法**（`- / < \`）需
 >   speller 改数字调（`1-5`）才可达 beam；吴拼等纯字母码方案无此限制。
+> - **整句先验两张用户可编辑表（2026-12-08 同步移植）**：`sentence_bias.tsv`
+>   读音/词级偏置（`LexEntry.prior` → trie 边 chan；全拼类走 `ApplyPriors`
+>   只覆盖先验不换表）+ `sentence_rewrites.tsv` 异形词终态改写
+>   （`llm.set_rewrites`；形码不加载）。资源随仓库 `data/rime_llm/` 分发，
+>   安装器播种到 `%APPDATA%\Rime\rime_llm\`（缺失才写）。缓存 **v6** 带先验
+>   表签名；详见下文「源码版先验表在插件版的实现」。
 > - beam walk 状态记忆化 + seq 池耗尽优雅降级（长码冷键不再断言崩溃）。
 > - 验证：smoke_beam / smoke_beam_filter（13/13）/ smoke_beam_parity
 >   （增量 vs 全量逐位一致）/ smoke_dict_lex（13/13：luna kept、terra
 >   applied + 带调码出句、缓存命中、luna 还原、wugniu applied +
 >   `meqchij→默契`、合成繁体词典 `時間/時間` → 简体 token 词级命中 +
->   `zyci→时间`、还原）。
+>   `zyci→时间`、还原）/ smoke_prior_rewrite（6/6：自定义改写生效与清空恢复、
+>   luna kept + priors、缓存 v6 先验签名命中、形码 t2s=false 推导）。
 
 > **2026-12-03 两版进度**：
 > - **CE 口径已同步**：插件版与源码版一致 = **CE1–4 + 尾长项**
@@ -581,19 +588,25 @@ false），所以 12-01 时代写过 `ngram_group: true` 的机器也会自动�
 - 冒烟：`cpp/smoke_beam.lua`（C++ 质量/延迟）、`cpp/smoke_beam_filter.lua`
   （Lua 接线：候选 1/2、前缀 span、CE 窗排除）。
 
-> **2026-12-07/08 源码版新增，插件版未同步**：带调设计词表（地球拼音）、整句先验
-> 两张**用户可编辑表**——`sentence_bias.tsv`（多音词偏置 C/W，与编码相关）与
-> `sentence_rewrites.tsv`（异形词转换，非规范形→规范形）。非规范词表由**全拼类/
-> 带调全拼类/方言类共用**（方言词典 T2S 归一化后输出简体）；**形码不加载**——
-> 配置 GUI 模式选「形码整句」（2026-12-08 用户令：原「形码」复选框摊平为模式
-> 第三档）→ `llm_rerank/xingma: true`，词典同时关闭繁→简
-> 归一化（码由字形派生，繁简字形码不同）。插件版 `llm_dict_lex` 已同构支持该开关
-> （`llm.dict_lex(dict, cache, xingma)`，缓存 v5），安装器参数页为三档单选；
-> 但 beam 内先验与终态文本改写仍只在源码版。得/地消歧走
-> 方案层拼写分工（轻声 de 拼 `de-`，裸 `de` = 得/德），属方案数据，插件版换同目录
-> dict/schema 即可用；**beam 内先验与终态文本改写需要改 C++**（`LexEntry.prior` +
-> trie 边 `chan` + Result 文本改写 + 缓存 v4/v6），插件版 `cpp/llm_beam.cc` 尚未移植。
-> 详见源码版 README「带调方案设计词表 + 整句先验」节。
+> **2026-12-08 同步移植：整句先验两张用户可编辑表**（源码版 12.08-1/-3 功能）
+> - `sentence_bias.tsv`（多音词偏置 C/W/B，与编码相关）→ `llm_dict_lex` 逐条目
+>   查得 `LexEntry.prior`：全拼类（判据不过、保持编译期表）走 `Beam::ApplyPriors`
+>   **只覆盖先验、不重建表**；换表类随 `ApplyLex` 进 trie（`TrieNode.priors` 与
+>   tids 平行，walk 时并入边 chan）。缓存 **v6** 带先验表签名（路径 + mtime/size）
+>   与每条目 prior（表改动自动重推导）。
+> - `sentence_rewrites.tsv`（异形词转换，非规范形→规范形，等长替换）→ 新增
+>   `llm.set_rewrites(path)`；beam 终态文本改写（sentences / 自信前缀 / OOV
+>   词候选），不动搜索与 token 分数。全拼/带调/方言共用；**形码（xingma）
+>   不加载**（码由字形派生，繁简字形码不同）。
+> - 资源查找顺序与源码版一致：`<user>/<方案>/` → `<user>/rime_llm/` →
+>   `<shared>/rime_llm/`。安装器「复制文件」把两张表**播种**到
+>   `%APPDATA%\Rime\rime_llm\`（仅缺失时写，升级不覆盖用户编辑）。
+> - 得/地消歧走方案层拼写分工（轻声 de 拼 `de-`，裸 `de` = 得/德），属方案数据，
+>   插件版换同目录 dict/schema 即可用。
+> - 验证：`smoke_dict_lex` 13/13、`smoke_beam_filter` 20/20；先验
+>   `kept +priors prior=664`（luna）+ 缓存 v6 命中；改写自定义 `今天→今添`
+>   与真实 11 对表均生效。另修 lua `live_esc/live` 定义晚于 `dict_lex_apply`
+>   的既有 bug（debug_fusion 开 + 词典推导即 `attempt to call a nil value`）。
 
 ### N-gram 组句候选（2026-11-23 第②段，插件版能力子集）
 
@@ -736,7 +749,7 @@ local scores = llm.get_scores()          -- 数值分数（调试用）
 
 ## 安装器原理
 
-`installer\install_plugin.ps1`（**单文件全部逻辑**；`install_plugin.bat` 为 ASCII 提权垫片——**优先 pwsh 7、回退系统自带 PowerShell 5.1**（.ps1 带 UTF-8 BOM，5.1 也能正确解析中文；无 BOM 时 5.1 按 ANSI 解码会在解析期就报错 = 双击闪退，2026-09-30 修）。2026-09-04 起原入口壳 + common.ps1 双文件合并：源码版 2026-08-27 改 setup.exe 分发后"两仓共用"已名存实亡，源码版动作与双版分支一并删除）。GUI 为**单页**（2026-09-30 起；与源码版 WeaselLLMSetup 同构）：方案接入（方案下拉）+ 总控（启用 / 模型路径 / 下载模型 / 模型状态）+ 触发条件（编码匹配 + 模式三档互斥单选：字词 / 音码整句 / 形码整句）+ 推理规模 + 诊断日志 + 安装（`复制文件`）+ 保存并生效 / 剥离 / 关闭（下载模型在总控的模型路径行）；**无日志框**，出错写 `installer\install_error.log`。`复制文件` / `下载模型` / `剥离` 各起一个 CLI 子进程——`copy-files`（停服务 + 清残留 → 二进制一律改名腾位 `*.llm_old`，复制失败回滚 → 启服务）、`download-model`（curl.exe 断点续传 ModelScope → `.download` 分片 → 完成转正；子进程输出轮询取末行做进度反馈）、`schema-add`（**先剥离后插入**——方案原状无论无 LLM / 本版 / 另一版组件均先剥净再全新插入，跨版自动转换；`model_path` 与已有参数逐键保留——`Read-LlmParams` 先读后剥、`Get-LlmCfgLines` 重建节时回填，重跑不重置用户自定义）、`schema-remove`（剥离两版组件行与 `llm_rerank` 节）；配置类动作完成后自动重新部署（15 秒有界等待，超时留后台）。参数读写为进程内轻量操作，不走子进程：`Read-LlmParams` 解析选中方案 `llm_rerank:` 节（缺键回 lua 默认）→ 控件回填；`Update-LlmSection` 原位重写节（组件行不动），保存后 `Invoke-Redeploy`。不碰注册表、不调 WeaselSetup。所有 schema 读写为 UTF-8 无 BOM。GUI/CLI 自动化测试：`installer\test_gui.ps1`（APPDATA 沙箱隔离 + `LLM_INSTALLER_NO_REDEPLOY` 钩子，pwsh 7 运行；复选框断言走 BM_CLICK + 落盘——WinForms 主题复选框的 BM_GETCHECK 跨进程读不到内部态；G9 断言"正常不写、出错才写 install_error.log"）。
+`installer\install_plugin.ps1`（**单文件全部逻辑**；`install_plugin.bat` 为 ASCII 提权垫片——**优先 pwsh 7、回退系统自带 PowerShell 5.1**（.ps1 带 UTF-8 BOM，5.1 也能正确解析中文；无 BOM 时 5.1 按 ANSI 解码会在解析期就报错 = 双击闪退，2026-09-30 修）。2026-09-04 起原入口壳 + common.ps1 双文件合并：源码版 2026-08-27 改 setup.exe 分发后"两仓共用"已名存实亡，源码版动作与双版分支一并删除）。GUI 为**单页**（2026-09-30 起；与源码版 WeaselLLMSetup 同构）：方案接入（方案下拉）+ 总控（启用 / 模型路径 / 下载模型 / 模型状态）+ 触发条件（编码匹配 + 模式三档互斥单选：字词 / 音码整句 / 形码整句）+ 推理规模 + 诊断日志 + 安装（`复制文件`）+ 保存并生效 / 剥离 / 关闭（下载模型在总控的模型路径行）；**无日志框**，出错写 `installer\install_error.log`。`复制文件` / `下载模型` / `剥离` 各起一个 CLI 子进程——`copy-files`（停服务 + 清残留 → 二进制一律改名腾位 `*.llm_old`，复制失败回滚 → 启服务；顺带把 `data\rime_llm\` 的 `sentence_bias.tsv` / `sentence_rewrites.tsv` **播种**到 `%APPDATA%\Rime\rime_llm\`，缺失才写）、`download-model`（curl.exe 断点续传 ModelScope → `.download` 分片 → 完成转正；子进程输出轮询取末行做进度反馈）、`schema-add`（**先剥离后插入**——方案原状无论无 LLM / 本版 / 另一版组件均先剥净再全新插入，跨版自动转换；`model_path` 与已有参数逐键保留——`Read-LlmParams` 先读后剥、`Get-LlmCfgLines` 重建节时回填，重跑不重置用户自定义）、`schema-remove`（剥离两版组件行与 `llm_rerank` 节）；配置类动作完成后自动重新部署（15 秒有界等待，超时留后台）。参数读写为进程内轻量操作，不走子进程：`Read-LlmParams` 解析选中方案 `llm_rerank:` 节（缺键回 lua 默认）→ 控件回填；`Update-LlmSection` 原位重写节（组件行不动），保存后 `Invoke-Redeploy`。不碰注册表、不调 WeaselSetup。所有 schema 读写为 UTF-8 无 BOM。GUI/CLI 自动化测试：`installer\test_gui.ps1`（APPDATA 沙箱隔离 + `LLM_INSTALLER_NO_REDEPLOY` 钩子，pwsh 7 运行；复选框断言走 BM_CLICK + 落盘——WinForms 主题复选框的 BM_GETCHECK 跨进程读不到内部态；G9 断言"正常不写、出错才写 install_error.log"）。
 
 ---
 
