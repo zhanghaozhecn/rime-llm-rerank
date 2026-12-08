@@ -9,13 +9,15 @@
 // - 词典码 = canonical 音节串（如 terra 的 zhong1；形码 = 2 码块），
 //   与 script_translator 发布的 RimeLattice canonical 音节同源，beam
 //   trie 直接可用；
-// - Chime token 表面为简体，繁体取向词典（地球拼音等）经简→繁桥
-//   （llm_s2t_table.h，OpenCC STCharacters 生成）查读音；
+// - Chime token 表面为简体：词典侧（字 + 词）先做繁→简归一化再建桶
+//   （llm_t2s_table.h，OpenCC TSCharacters 生成），token 侧同样归一化后
+//   等值匹配。多对一（同形多源）在解析期合并、码形全保留，由输入码 +
+//   LM 在 beam 里消歧；简体词典是恒等变换；
 // - 拼音形码用 Chime 无调基准读音做投影过滤（组合的无调投影 ∈ 该
 //   token 基准读音集才保留），防组合爆炸 + 去错组合；非拼音码（形码）
 //   不过滤，按权重 cap；
 // - 推导结果缓存 llm_rerank/<方案>/beam_lex.bin（键 = dict 路径 +
-//   mtime + size + n_vocab + import_tables 各卷 mtime/size）。
+//   mtime + size + n_vocab + import_tables 各卷 mtime/size + T2S 表指纹）。
 #ifndef RIME_GEAR_LLM_DICT_LEX_H_
 #define RIME_GEAR_LLM_DICT_LEX_H_
 

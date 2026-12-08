@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "llm_s2t_table.h"
+#include "llm_t2s_table.h"
 
 namespace rime_llm_dict_lex {
 
@@ -28,6 +28,9 @@ constexpr size_t kCharCap = 4;
 constexpr size_t kTokenCap = 8;
 // 组合枚举保险丝。
 constexpr size_t kComboCap = 4096;
+// 词面归一化变体上限（T2S 多对一：单字最多几个简候选；实测方言词典
+// 词面变体 max=4，8 是保险丝）。
+constexpr size_t kWordVarCap = 8;
 
 bool tone_digit_tail(const std::string &c) {
   return !c.empty() && c.back() >= '1' && c.back() <= '5';
@@ -35,6 +38,14 @@ bool tone_digit_tail(const std::string &c) {
 
 std::string strip_tone(const std::string &c) {
   return tone_digit_tail(c) ? c.substr(0, c.size() - 1) : c;
+}
+
+// 剥调（1-6；粤拼有 6 个调）——只用于「码形是否普通话」判定，不用于
+// 投影过滤（后者仍按 terra 的 1-5 约定）。
+std::string strip_tone6(const std::string &c) {
+  if (!c.empty() && c.back() >= '1' && c.back() <= '6')
+    return c.substr(0, c.size() - 1);
+  return c;
 }
 
 // 字母码判定（音节连写/空格分隔兼容）：一段或多段 [a-z]+，每段后可选
@@ -106,18 +117,22 @@ bool stat_file(const std::string &path, unsigned long long *mtime,
   return true;
 }
 
-// ── 简→繁桥（llm_s2t_table.h：简字 \t 繁1 繁2 …，懒解析一次）──
-const std::unordered_map<std::string, std::vector<std::string>> &s2t_table() {
+// ── 繁→简归一化桥（llm_t2s_table.h：繁字 \t 简1 简2 …，懒解析一次）──
+// 2026-12-08：方向从「token 简→繁展开」改为「词典繁→简归一化」——Chime
+// token 是简体，把词典（字 + 词）拉到同一空间做等值匹配。多对一在解析期
+// 合并（同形不同码全部保留），词级命中因此从「token 字面恰好是繁体词条」
+// 扩展到全部简体词面；对简体词典是恒等变换（零行为变化）。
+const std::unordered_map<std::string, std::vector<std::string>> &t2s_table() {
   static const auto m = [] {
     std::unordered_map<std::string, std::vector<std::string>> mm;
-    for (int ci = 0; ci < kRimeLlmS2TChunkCount; ci++) {
-      const char *p = kRimeLlmS2TChunks[ci];
+    for (int ci = 0; ci < kRimeLlmT2SChunkCount; ci++) {
+      const char *p = kRimeLlmT2SChunks[ci];
       while (*p) {
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
         const char *tab = (const char *)memchr(p, '\t', len);
         if (tab) {
-          std::string sim(p, (size_t)(tab - p));
+          std::string trad(p, (size_t)(tab - p));
           std::string rest(tab + 1, len - (size_t)(tab - p) - 1);
           std::vector<std::string> vs;
           size_t i = 0;
@@ -127,7 +142,7 @@ const std::unordered_map<std::string, std::vector<std::string>> &s2t_table() {
             if (j > i) vs.emplace_back(rest, i, j - i);
             i = j + 1;
           }
-          if (!vs.empty()) mm.emplace(std::move(sim), std::move(vs));
+          if (!vs.empty()) mm.emplace(std::move(trad), std::move(vs));
         }
         if (!nl) break;
         p = nl + 1;
@@ -136,6 +151,47 @@ const std::unordered_map<std::string, std::vector<std::string>> &s2t_table() {
     return mm;
   }();
   return m;
+}
+
+// 单字简候选；无映射 = nullptr（调用方按原字处理）。
+const std::vector<std::string> *simp_of(const std::string &ch) {
+  const auto &tab = t2s_table();
+  auto it = tab.find(ch);
+  return it == tab.end() ? nullptr : &it->second;
+}
+
+// 词面归一化变体：逐字取简候选、笛卡尔积，主映射在前，上限 kWordVarCap。
+// 简体词 = 单变体且等于原词（恒等路径，零额外开销）。
+void simp_variants(const std::string &text, std::vector<std::string> *out) {
+  out->assign(1, std::string());
+  for (size_t i = 0; i + 2 < text.size(); i += 3) {
+    const std::string ch(text, i, 3);
+    const std::vector<std::string> *vs = simp_of(ch);
+    std::vector<std::string> next;
+    next.reserve(out->size() * (vs ? vs->size() : 1));
+    for (const auto &p : *out) {
+      if (!vs) {
+        next.push_back(p + ch);
+        continue;
+      }
+      for (const auto &v : *vs) next.push_back(p + v);
+    }
+    if (next.size() > kWordVarCap) next.resize(kWordVarCap);
+    out->swap(next);
+  }
+}
+
+// 表内容指纹（FNV-1a 32）：缓存键的一部分——表变（新 dll）自动失效旧缓存，
+// 不需要手工删 beam_lex.bin。
+uint32_t t2s_hash() {
+  static const uint32_t h = [] {
+    uint32_t v = 2166136261u;
+    for (int ci = 0; ci < kRimeLlmT2SChunkCount; ci++)
+      for (const char *p = kRimeLlmT2SChunks[ci]; *p; p++)
+        v = (v ^ (uint32_t)(unsigned char)*p) * 16777619u;
+    return v;
+  }();
+  return h;
 }
 
 // ── 词典解析 ──
@@ -164,6 +220,36 @@ void sort_dedupe(std::vector<DictReading> *v) {
     (*v)[w++] = (*v)[i];
   }
   v->resize(w);
+}
+
+// 词典码是否「普通话音节形」（2026-12-08）：抽样单字桶码，剥调 1-6 后
+// 音节 ∈ 编译期基准音节集的比例 ≥90%。terra/地球拼音 → true；
+// 粤拼（aa/eo/oe/ng-/-p/-t/-k 等）→ false。用于两条保护：
+//   ① 带调类别表（design_toned）只给普通话音节形的方案用；
+//   ② 基准投影过滤（无调投影 ∈ Chime 读音集）只对普通话类启用。
+// 不做方言特调——判据只看码形是否落在编译期音节集里。
+bool codes_look_mandarin(const DictData &d,
+                         const std::unordered_set<std::string> &base_syls) {
+  if (base_syls.empty()) return false;
+  size_t n = 0, ok = 0;
+  for (const auto &kv : d.chars) {
+    for (const auto &r : kv.second) {
+      size_t i = 0;
+      while (i < r.code.size()) {
+        size_t j = r.code.find(' ', i);
+        if (j == std::string::npos) j = r.code.size();
+        std::string syl = strip_tone6(r.code.substr(i, j - i));
+        if (!syl.empty()) {
+          n++;
+          if (base_syls.count(syl)) ok++;
+        }
+        i = j + 1;
+      }
+      if (n >= 300) break;
+    }
+    if (n >= 300) break;
+  }
+  return n > 0 && ok * 10 >= n * 9;
 }
 
 bool parse_dict(const std::string &path, DictData *d) {
@@ -273,11 +359,21 @@ bool parse_dict(const std::string &path, DictData *d) {
     DictReading rd;
     rd.code = code;
     rd.weight = weight;
-    // 单字 = 1 个 3 字节 UTF-8 字；其余（多字词条）进词桶。
-    if (text.size() == 3 && ((unsigned char)text[0] & 0xE0) == 0xE0)
-      d->chars[text].push_back(std::move(rd));
-    else if (text.size() > 3)
-      d->words[text].push_back(std::move(rd));
+    // 2026-12-08：词典侧繁→简归一化。单字/多字都按简变体建键（简体词 =
+    // 恒等单键）；同形多源（多个繁体词条 → 同一简体词面）在桶里合并，
+    // 码形全部保留——多对一由输入码 + LM 在 beam 里消歧，推导期不裁决。
+    std::vector<std::string> keys;
+    simp_variants(text, &keys);
+    if (keys.empty()) keys.push_back(text);
+    const bool one_char =
+        text.size() == 3 && ((unsigned char)text[0] & 0xE0) == 0xE0;
+    for (auto &k : keys) {
+      DictReading copy = rd;
+      if (one_char)
+        d->chars[k].push_back(std::move(copy));
+      else if (text.size() > 3)
+        d->words[k].push_back(std::move(copy));
+    }
   }
   for (auto &kv : d->chars) sort_dedupe(&kv.second);
   for (auto &kv : d->words) sort_dedupe(&kv.second);
@@ -361,17 +457,19 @@ const std::vector<DictReading> *char_read(const DictData &d,
   auto it = memo->find(ch);
   if (it != memo->end()) return it->second.empty() ? nullptr : &it->second;
   std::vector<DictReading> v;
-  auto direct = d.chars.find(ch);
-  if (direct != d.chars.end())
-    v.insert(v.end(), direct->second.begin(), direct->second.end());
-  auto sit = s2t_table().find(ch);
-  if (sit != s2t_table().end()) {
-    for (const auto &t : sit->second) {
-      auto dit = d.chars.find(t);
+  // 词典已按简变体归一化；token 侧可能带繁字 → 取该字全部简候选并集。
+  const std::vector<std::string> *vs = simp_of(ch);
+  if (vs) {
+    for (const auto &s : *vs) {
+      auto dit = d.chars.find(s);
       if (dit != d.chars.end())
         v.insert(v.end(), dit->second.begin(), dit->second.end());
     }
   }
+  // 原字直查兜底（无 T2S 映射的字/方言字；映射含自身时与上面去重）。
+  auto direct = d.chars.find(ch);
+  if (direct != d.chars.end())
+    v.insert(v.end(), direct->second.begin(), direct->second.end());
   sort_dedupe(&v);  // 权重降序、同码去重
   if (v.size() > kCharCap) v.resize(kCharCap);
   bool empty = v.empty();
@@ -454,28 +552,28 @@ bool Derive(const std::string &dict_path,
   out->alpha_codes = d.alpha_codes;
   out->toned_frac = d.toned_frac;
 
-  // 带调拼音才启用基准投影过滤（组合的无调投影 ∈ Chime 基准读音集）；
-  // 无调（luna）/形码组合不可投影，按权重 cap。
-  const bool project_filter = d.alpha_codes && d.toned_frac >= 0.5;
-  std::unordered_map<int, std::unordered_set<std::string>> base_set;
   // 编译期音节基集（推导音节相对它的未知占比 = 形码/异体系判据）。
   std::unordered_set<std::string> base_syls;
+  for (size_t tid = 0; tid < base.size(); tid++)
+    for (const auto &reading : base[tid])
+      for (const auto &syl : reading) base_syls.insert(syl);
+  // 带调 + 普通话形 才启用基准投影过滤（组合的无调投影 ∈ Chime 读音集）；
+  // 无调（luna）/形码/异体系（粤拼等）不可投影，按权重 cap。
+  const bool mandarin_like = d.alpha_codes &&
+                             codes_look_mandarin(d, base_syls);
+  const bool project_filter = mandarin_like && d.toned_frac >= 0.5;
+  std::unordered_map<int, std::unordered_set<std::string>> base_set;
   if (project_filter) {
     for (size_t tid = 0; tid < base.size(); tid++) {
       for (const auto &reading : base[tid]) {
         std::string proj;
         for (const auto &syl : reading) {
-          base_syls.insert(syl);
           if (!proj.empty()) proj.push_back(' ');
           proj += strip_tone(syl);
         }
         base_set[(int)tid].insert(std::move(proj));
       }
     }
-  } else {
-    for (size_t tid = 0; tid < base.size(); tid++)
-      for (const auto &reading : base[tid])
-        for (const auto &syl : reading) base_syls.insert(syl);
   }
 
   CharMemo memo;
@@ -490,22 +588,57 @@ bool Derive(const std::string &dict_path,
     if (chars.empty() || chars.size() > kMaxSyls) continue;
 
     // ① 词级读音（优先；词码连写/空格分隔均可，先剥空格再按每字
-    // 读音切分成音节序列）。多音词 = 词典多码形——**全部码形都取**
-    //（2026-12-05 用户定案：多音字词需要多个读音都取），同读音去重；
-    // 条数保险 kTokenCap（词典多码形词罕见超过）。
+    // 读音切分成音节序列）。2026-12-08：token 侧也做繁→简归一化后查
+    // 词桶（词典已归一化）——覆盖面从「字面繁体 token」扩到全部简体
+    // 词面；同一词面的多源码形全部取（权重降序、同码去重），kTokenCap
+    // 为条数保险（实测方言词典同形多源 max=4 码，cap 不触发）。
     std::vector<std::vector<std::string>> readings;
     bool from_word = false;
-    auto wit = d.words.find(t);
-    if (wit != d.words.end()) {
+    std::vector<std::string> wkeys;
+    simp_variants(t, &wkeys);
+    std::vector<const DictReading *> wc;
+    for (const auto &k : wkeys) {
+      auto wit = d.words.find(k);
+      if (wit == d.words.end()) continue;
+      for (const auto &r : wit->second) wc.push_back(&r);
+    }
+    if (!wc.empty()) {
+      std::stable_sort(wc.begin(), wc.end(),
+                       [](const DictReading *a, const DictReading *b) {
+                         return a->weight > b->weight;
+                       });
+      std::unordered_set<std::string> seen_code;
       std::unordered_set<std::string> seen;
-      for (const auto &r : wit->second) {
+      for (const DictReading *pr : wc) {
         if (readings.size() >= kTokenCap) break;
-        std::string code_flat;
-        code_flat.reserve(r.code.size());
-        for (char c : r.code)
-          if (c != ' ') code_flat.push_back(c);
+        if (!seen_code.insert(pr->code).second) continue;  // 多源同码去重
         std::vector<std::string> seq;
-        if (split_word_code(d, &memo, code_flat, chars, 0, 0, &seq)) {
+        bool ok = false;
+        // 带空格且段数 == 字数：直接按段取音节（不依赖单字桶；方言词典
+        // 常见「词条有、单字缺」，DP 会整条失败）。
+        size_t nseg = 1;
+        for (char c : pr->code)
+          if (c == ' ') nseg++;
+        if (pr->code.find(' ') != std::string::npos &&
+            nseg == chars.size()) {
+          size_t i = 0;
+          while (i <= pr->code.size()) {
+            size_t j = pr->code.find(' ', i);
+            if (j == std::string::npos) j = pr->code.size();
+            if (j > i) seq.push_back(pr->code.substr(i, j - i));
+            i = j + 1;
+          }
+          ok = seq.size() == chars.size();
+          if (!ok) seq.clear();
+        }
+        if (!ok) {
+          std::string code_flat;
+          code_flat.reserve(pr->code.size());
+          for (char c : pr->code)
+            if (c != ' ') code_flat.push_back(c);
+          ok = split_word_code(d, &memo, code_flat, chars, 0, 0, &seq);
+        }
+        if (ok) {
           std::string key;
           for (const auto &s : seq) {
             if (!key.empty()) key.push_back(' ');
@@ -606,10 +739,10 @@ bool Derive(const std::string &dict_path,
 
 namespace {
 
-// v3 = import_tables 分卷（2026-12-05）：缓存头追加分卷路径/mtime/size，
-// 推导源含卷内容——旧 v2 缓存 magic 失配自动全量重推导。
+// v4 = 繁简归一化（2026-12-08）：头附 T2S 表内容指纹（FNV-1a 32）——
+// 表变（新 dll）旧缓存自动失效；旧 v3 缓存 magic 失配重推导。
 constexpr char kCacheMagic[12] = {'R', 'L', 'L', 'M', 'B', 'L',
-                                  'E', 'X', 'v', '3', '\0', '\0'};
+                                  'E', 'X', 'v', '4', '\0', '\0'};
 
 bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
 bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
@@ -635,6 +768,7 @@ bool SaveCache(const std::string &cache_path, const LexResult &res) {
   FILE *f = fopen(cache_path.c_str(), "wb");
   if (!f) return false;
   bool ok = wr(f, kCacheMagic, sizeof(kCacheMagic)) &&
+            wr_num<uint32_t>(f, t2s_hash()) &&
             wr_num<uint32_t>(f, res.n_vocab) &&
             wr_num<uint32_t>(f, (uint32_t)res.entries.size()) &&
             wr_num<uint32_t>(f, (uint32_t)res.covered) &&
@@ -680,6 +814,7 @@ bool LoadCache(const std::string &cache_path,
     return false;
   };
   char magic[12];
+  uint32_t t2s_sig = 0;
   uint32_t n_vocab = 0, n_entries = 0;
   uint32_t covered = 0, cjk = 0, word_hits = 0, base_filtered = 0;
   uint8_t alpha = 0, pad0 = 0, pad1 = 0, pad2 = 0;
@@ -689,6 +824,7 @@ bool LoadCache(const std::string &cache_path,
   LexResult r;
   if (!rd(f, magic, sizeof(magic)) ||
       memcmp(magic, kCacheMagic, sizeof(magic)) != 0 ||
+      !rd_num<uint32_t>(f, &t2s_sig) || t2s_sig != t2s_hash() ||
       !rd_num<uint32_t>(f, &n_vocab) ||
       !rd_num<uint32_t>(f, &n_entries) ||
       !rd_num<uint32_t>(f, &covered) || !rd_num<uint32_t>(f, &cjk) ||

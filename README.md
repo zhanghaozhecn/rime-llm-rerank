@@ -37,14 +37,23 @@
 >   形码方案全自动；无调全拼（luna 类）判据不过自动保持编译期表，
 >   **零扰动**；切方案自动还原（F4 互切共享一个 Beam 单例）。缓存
 >   `llm_rerank/<方案>/beam_lex.bin`（dict 路径+mtime+size+词表键）。
->   简→繁桥内置（OpenCC STCharacters 构建期资产，繁体词典同样 99%+ 覆盖）。
+>   简繁处理（2026-12-08）：词典侧**繁→简归一化**（OpenCC TSCharacters
+>   构建期资产）后再推导，token 侧同样归一化——繁体词典的**词级**读音也
+>   能直接命中（wugniu word 命中 6.7%→14.2%）；同形多源码全保留，由输入码
+>   + LM 消歧。缓存 `beam_lex.bin` 头含 T2S 表指纹（表变自动失效）。
+>   候选类型判定（2026-12-08）：`cand_is_sentence/completion` 的类型剥壳
+>   加 `"simplified"`——繁体词典 + simplifier 方案（吴语）否则满覆盖
+>   `Sentence` 被当成满覆盖词，LLM 句不置顶（源码版同款修复）。
+>   带调词表判据同轮加「普通话形」门：剥调后音节 ∈ 编译期音节集 ≥90%
+>   才做投影过滤——粤拼等带调异体系不套普通话读音集。
 >   已知边界：插件版无 RimeLattice，带调方案的**调键打法**（`- / < \`）需
 >   speller 改数字调（`1-5`）才可达 beam；吴拼等纯字母码方案无此限制。
 > - beam walk 状态记忆化 + seq 池耗尽优雅降级（长码冷键不再断言崩溃）。
 > - 验证：smoke_beam / smoke_beam_filter（13/13）/ smoke_beam_parity
->   （增量 vs 全量逐位一致）/ smoke_dict_lex（9/9：luna kept、terra
+>   （增量 vs 全量逐位一致）/ smoke_dict_lex（13/13：luna kept、terra
 >   applied + 带调码出句、缓存命中、luna 还原、wugniu applied +
->   `meqchij→默契`）。
+>   `meqchij→默契`、合成繁体词典 `時間/時間` → 简体 token 词级命中 +
+>   `zyci→时间`、还原）。
 
 > **2026-12-03 两版进度**：
 > - **CE 口径已同步**：插件版与源码版一致 = **CE1–4 + 尾长项**

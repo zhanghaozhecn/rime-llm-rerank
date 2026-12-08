@@ -1369,7 +1369,9 @@ local function cand_is_completion(c)
     local t = c.type
     if type(t) ~= "string" then return false end
     if t == "completion" then return true end
-    if t ~= "uniquified" and t ~= "shadow" then return false end
+    if t ~= "uniquified" and t ~= "shadow" and t ~= "simplified" then
+        return false
+    end
     local ok, gs = pcall(function() return c:get_genuines() end)
     if ok and type(gs) == "table" then
         -- 合并候选里**只要有一条是精确匹配**，这段文本就有精确路径可走
@@ -1392,7 +1394,9 @@ local function cand_is_sentence(c)
     local t = c.type
     if type(t) ~= "string" then return false end
     if t == "sentence" then return true end
-    if t ~= "uniquified" and t ~= "shadow" then return false end
+    if t ~= "uniquified" and t ~= "shadow" and t ~= "simplified" then
+        return false
+    end
     local ok, gs = pcall(function() return c:get_genuines() end)
     if ok and type(gs) == "table" then
         for _, g in ipairs(gs) do
@@ -3319,7 +3323,8 @@ return function(translation, env)
                 local t = e.c.text
                 if t == top0 then
                     local ty = e.c.type
-                    if ty ~= "sentence" and ty ~= "completion"
+                    if not cand_is_sentence(e.c)
+                        and not cand_is_completion(e.c)
                         and not win_sel[t] then
                         win_sel[t] = true
                     end
