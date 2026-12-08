@@ -252,7 +252,7 @@ bool codes_look_mandarin(const DictData &d,
   return n > 0 && ok * 10 >= n * 9;
 }
 
-bool parse_dict(const std::string &path, DictData *d) {
+bool parse_dict(const std::string &path, DictData *d, bool t2s) {
   std::string data;
   if (!read_file(path, &data)) return false;
   size_t pos = 0;
@@ -363,7 +363,7 @@ bool parse_dict(const std::string &path, DictData *d) {
     // 恒等单键）；同形多源（多个繁体词条 → 同一简体词面）在桶里合并，
     // 码形全部保留——多对一由输入码 + LM 在 beam 里消歧，推导期不裁决。
     std::vector<std::string> keys;
-    simp_variants(text, &keys);
+    if (t2s) simp_variants(text, &keys);
     if (keys.empty()) keys.push_back(text);
     const bool one_char =
         text.size() == 3 && ((unsigned char)text[0] & 0xE0) == 0xE0;
@@ -453,17 +453,20 @@ using CharMemo =
 
 const std::vector<DictReading> *char_read(const DictData &d,
                                           const std::string &ch,
-                                          CharMemo *memo) {
+                                          CharMemo *memo, bool t2s) {
   auto it = memo->find(ch);
   if (it != memo->end()) return it->second.empty() ? nullptr : &it->second;
   std::vector<DictReading> v;
-  // 词典已按简变体归一化；token 侧可能带繁字 → 取该字全部简候选并集。
-  const std::vector<std::string> *vs = simp_of(ch);
-  if (vs) {
-    for (const auto &s : *vs) {
-      auto dit = d.chars.find(s);
-      if (dit != d.chars.end())
-        v.insert(v.end(), dit->second.begin(), dit->second.end());
+  // t2s：词典已按简变体归一化；token 侧可能带繁字 → 取该字全部简候选并集。
+  // 形码（t2s=false）：只查原字（码由字形派生）。
+  if (t2s) {
+    const std::vector<std::string> *vs = simp_of(ch);
+    if (vs) {
+      for (const auto &s : *vs) {
+        auto dit = d.chars.find(s);
+        if (dit != d.chars.end())
+          v.insert(v.end(), dit->second.begin(), dit->second.end());
+      }
     }
   }
   // 原字直查兜底（无 T2S 映射的字/方言字；映射含自身时与上面去重）。
@@ -481,16 +484,16 @@ const std::vector<DictReading> *char_read(const DictData &d,
 bool split_word_code(const DictData &d, CharMemo *memo,
                      const std::string &code,
                      const std::vector<std::string> &chars, size_t ci,
-                     size_t pos, std::vector<std::string> *out) {
+                     size_t pos, std::vector<std::string> *out, bool t2s) {
   if (ci == chars.size()) return pos == code.size();
-  const std::vector<DictReading> *rs = char_read(d, chars[ci], memo);
+  const std::vector<DictReading> *rs = char_read(d, chars[ci], memo, t2s);
   if (!rs) return false;
   for (const auto &r : *rs) {
     if (pos + r.code.size() <= code.size() &&
         code.compare(pos, r.code.size(), r.code) == 0) {
       out->push_back(r.code);
       if (split_word_code(d, memo, code, chars, ci + 1,
-                          pos + r.code.size(), out))
+                          pos + r.code.size(), out, t2s))
         return true;
       out->pop_back();
     }
@@ -503,10 +506,11 @@ bool split_word_code(const DictData &d, CharMemo *memo,
 bool Derive(const std::string &dict_path,
             const std::vector<std::string> &tok_text,
             const std::vector<std::vector<std::vector<std::string>>> &base,
-            LexResult *out) {
+            LexResult *out, bool t2s) {
   if (!out) return false;
   *out = LexResult();
   out->dict_path = dict_path;
+  out->t2s = t2s;
   out->n_vocab = (unsigned int)tok_text.size();
   if (!stat_file(dict_path, &out->dict_mtime, &out->dict_size)) return false;
   const auto t0 = std::chrono::steady_clock::now();
@@ -514,7 +518,7 @@ bool Derive(const std::string &dict_path,
   DictData d;
   // 主 dict 先解析（雾凇类主文件 TSV 段只有 ASCII 字母桥——不进字/词桶
   // = parse_dict 返回 false；有 import_tables 时不能在此返回，先解卷再判空）
-  bool main_ok = parse_dict(dict_path, &d);
+  bool main_ok = parse_dict(dict_path, &d, t2s);
   // import_tables 分卷（2026-12-05，雾凇类：词条在主 dict 引用的卷文件
   // 里）。相对主 dict 所在目录解析；缺 .dict.yaml 后缀自动补；任一卷
   // 缺失/不可解析 → 推导失败保持编译期表（部分词表推导会给出错误读音，
@@ -534,7 +538,7 @@ bool Derive(const std::string &dict_path,
             vol.compare(vol.size() - 10, 10, ".dict.yaml") != 0)
           vol += ".dict.yaml";
         DictData vd;
-        if (!parse_dict(vol, &vd)) return false;
+        if (!parse_dict(vol, &vd, t2s)) return false;
         merge_dict_data(&d, &vd);
         unsigned long long vm = 0, vs = 0;
         stat_file(vol, &vm, &vs);
@@ -595,7 +599,8 @@ bool Derive(const std::string &dict_path,
     std::vector<std::vector<std::string>> readings;
     bool from_word = false;
     std::vector<std::string> wkeys;
-    simp_variants(t, &wkeys);
+    if (t2s) simp_variants(t, &wkeys);
+    if (wkeys.empty()) wkeys.push_back(t);
     std::vector<const DictReading *> wc;
     for (const auto &k : wkeys) {
       auto wit = d.words.find(k);
@@ -636,7 +641,7 @@ bool Derive(const std::string &dict_path,
           code_flat.reserve(pr->code.size());
           for (char c : pr->code)
             if (c != ' ') code_flat.push_back(c);
-          ok = split_word_code(d, &memo, code_flat, chars, 0, 0, &seq);
+          ok = split_word_code(d, &memo, code_flat, chars, 0, 0, &seq, t2s);
         }
         if (ok) {
           std::string key;
@@ -657,7 +662,7 @@ bool Derive(const std::string &dict_path,
       per_char.clear();
       bool miss = false;
       for (const auto &ch : chars) {
-        const std::vector<DictReading> *rs = char_read(d, ch, &memo);
+        const std::vector<DictReading> *rs = char_read(d, ch, &memo, t2s);
         if (!rs) {
           miss = true;
           break;
@@ -739,10 +744,10 @@ bool Derive(const std::string &dict_path,
 
 namespace {
 
-// v4 = 繁简归一化（2026-12-08）：头附 T2S 表内容指纹（FNV-1a 32）——
-// 表变（新 dll）旧缓存自动失效；旧 v3 缓存 magic 失配重推导。
+// v5 = t2s 开关（2026-12-08：形码不做繁→简归一化）；v4 = 繁简归一化
+//（头附 T2S 表内容指纹，FNV-1a 32——表变（新 dll）旧缓存自动失效）。
 constexpr char kCacheMagic[12] = {'R', 'L', 'L', 'M', 'B', 'L',
-                                  'E', 'X', 'v', '4', '\0', '\0'};
+                                  'E', 'X', 'v', '5', '\0', '\0'};
 
 bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
 bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
@@ -776,7 +781,7 @@ bool SaveCache(const std::string &cache_path, const LexResult &res) {
             wr_num<uint32_t>(f, (uint32_t)res.word_hits) &&
             wr_num<uint32_t>(f, (uint32_t)res.base_filtered) &&
             wr_num<uint8_t>(f, (uint8_t)(res.alpha_codes ? 1 : 0)) &&
-            wr_num<uint8_t>(f, (uint8_t)0) &&
+            wr_num<uint8_t>(f, (uint8_t)(res.t2s ? 1 : 0)) &&
             wr_num<uint8_t>(f, (uint8_t)0) &&
             wr_num<uint8_t>(f, (uint8_t)0) &&
             wr_num<double>(f, res.seconds) &&
@@ -805,7 +810,7 @@ bool SaveCache(const std::string &cache_path, const LexResult &res) {
 
 bool LoadCache(const std::string &cache_path,
                const std::string &dict_path_expect, unsigned n_vocab_expect,
-               LexResult *out) {
+               LexResult *out, bool t2s_expect) {
   if (!out) return false;
   FILE *f = fopen(cache_path.c_str(), "rb");
   if (!f) return false;
@@ -817,7 +822,7 @@ bool LoadCache(const std::string &cache_path,
   uint32_t t2s_sig = 0;
   uint32_t n_vocab = 0, n_entries = 0;
   uint32_t covered = 0, cjk = 0, word_hits = 0, base_filtered = 0;
-  uint8_t alpha = 0, pad0 = 0, pad1 = 0, pad2 = 0;
+  uint8_t alpha = 0, t2s_b = 0, pad1 = 0, pad2 = 0;
   double seconds = 0.0, toned_frac = 0.0, unknown_frac = 0.0;
   uint64_t mtime = 0, size = 0;
   std::string dict_path;
@@ -830,12 +835,14 @@ bool LoadCache(const std::string &cache_path,
       !rd_num<uint32_t>(f, &covered) || !rd_num<uint32_t>(f, &cjk) ||
       !rd_num<uint32_t>(f, &word_hits) ||
       !rd_num<uint32_t>(f, &base_filtered) || !rd_num<uint8_t>(f, &alpha) ||
-      !rd_num<uint8_t>(f, &pad0) || !rd_num<uint8_t>(f, &pad1) ||
+      !rd_num<uint8_t>(f, &t2s_b) || !rd_num<uint8_t>(f, &pad1) ||
       !rd_num<uint8_t>(f, &pad2) || !rd_num<double>(f, &seconds) ||
       !rd_num<double>(f, &toned_frac) || !rd_num<double>(f, &unknown_frac) ||
       !rd_num<uint64_t>(f, &mtime) || !rd_num<uint64_t>(f, &size) ||
       !rd_str(f, &dict_path))
     return fail();
+  // t2s 开关必须与本次期望一致（形码 = false）。
+  if ((t2s_b != 0) != t2s_expect) return fail();
   uint32_t n_vols = 0;
   if (!rd_num<uint32_t>(f, &n_vols)) return fail();
   for (uint32_t i = 0; i < n_vols; i++) {
@@ -854,6 +861,7 @@ bool LoadCache(const std::string &cache_path,
   r.word_hits = (int)word_hits;
   r.base_filtered = (int)base_filtered;
   r.alpha_codes = alpha != 0;
+  r.t2s = t2s_b != 0;
   r.toned_frac = toned_frac;
   r.unknown_syls_frac = unknown_frac;
   r.seconds = seconds;

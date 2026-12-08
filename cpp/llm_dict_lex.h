@@ -38,6 +38,9 @@ struct LexResult {
   double seconds = 0.0;       // 推导耗时
   bool alpha_codes = false;   // 词典码形以字母段为主（连写兼容；luna/terra/形码均真）
   double toned_frac = 0.0;    // 带调数字尾码占比（terra ≈1；luna/形码 ≈0）
+  // 是否做词典侧繁→简归一化（2026-12-08：形码关——码由字形派生，繁体字的码
+  // 不属于简体字面）。缓存键一部分（v5 起写入）。
+  bool t2s = true;
   double unknown_syls_frac = 0.0;  // 推导音节 ∉ 编译期音节集 占比（异体系判据）
   std::string dict_path;
   unsigned long long dict_mtime = 0;
@@ -57,13 +60,13 @@ struct LexResult {
 bool Derive(const std::string &dict_path,
             const std::vector<std::string> &tok_text,
             const std::vector<std::vector<std::vector<std::string>>> &base,
-            LexResult *out);
+            LexResult *out, bool t2s = true);
 
 // 缓存（llm_rerank/<方案>/beam_lex.bin）。Load 校验头（dict 路径一致 +
 // mtime + size + n_vocab 一致），失配返回 false。
 bool LoadCache(const std::string &cache_path,
                const std::string &dict_path_expect, unsigned n_vocab_expect,
-               LexResult *out);
+               LexResult *out, bool t2s_expect = true);
 bool SaveCache(const std::string &cache_path, const LexResult &res);
 
 }  // namespace rime_llm_dict_lex

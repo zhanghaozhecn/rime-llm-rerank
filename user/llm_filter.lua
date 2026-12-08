@@ -292,6 +292,9 @@ local cfg = {
     ce_cands         = nil,
     cpu_cores        = nil,  -- nil = 不设置，走 C++ 默认（固定 4，bench_threads 实测后可配）
     debug_fusion     = false, -- true = 逐候选融合明细写 rime_llm_debug.txt (诊断用)
+    xingma           = false, -- 形码方案（2026-12-08）：关词典繁→简归一化（码由
+                              -- 字形派生；程序无法自动区分方言/形码，
+                              -- GUI 模式选「形码整句」）
     sentence_mode    = false, -- 整句模式：等长词+子词统一进评分窗、显示统一
                               -- 概率序（2026-11-24 统一准入取代 2026-11-22
                               -- 满覆盖优先；2026-11-22 取代 two_code_sentence
@@ -760,7 +763,8 @@ end
 local function dict_lex_apply(cfg)
     if not (llm and llm.dict_lex) then return true end
     local sig = schema_safe(_G.llm_schema_id) .. "\x1f" ..
-                tostring(cfg.dict_name or "")
+                tostring(cfg.dict_name or "") ..
+                (cfg.xingma and "|x" or "|p")
     if _G.llm_dict_lex_done == sig then return true end
     _G.llm_dict_lex_done = sig  -- 占位（成败都不重试，防每键风暴）
     local dict_path = dict_lex_file(cfg.dict_name)
@@ -769,7 +773,8 @@ local function dict_lex_apply(cfg)
     if dir then dir_ensure2(dir) end
     local cache_path = (dir or rerank_root() or llm_user_dir()) ..
                        "\\beam_lex.bin"
-    local ok, stat = pcall(llm.dict_lex, dict_path, cache_path)
+    local ok, stat = pcall(llm.dict_lex, dict_path, cache_path,
+                           cfg.xingma and true or false)
     local msg = ok and tostring(stat) or "dict_lex error: " .. tostring(stat)
     if cfg.debug_fusion then
         live("X|scope=dict_lex|msg=" .. live_esc(msg:sub(1, 200)))
@@ -889,6 +894,8 @@ local function init_config(env)
     -- 整句模式开关（2026-11-22 取代 two_code_sentence）：新键优先；旧键只在
     -- 新键未配置时兜底一次（真机旧方案 two_code_sentence: true 直升整句模式，
     -- 保存后自然换新键——避免硬忽略造成已启用整句的机器静默退化）
+    local xm = sc:get_bool("llm_rerank/xingma")
+    if xm ~= nil then cfg.xingma = xm end
     local sm = sc:get_bool("llm_rerank/sentence_mode")
     if sm ~= nil then
         cfg.sentence_mode = sm

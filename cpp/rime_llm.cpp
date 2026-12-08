@@ -3778,6 +3778,9 @@ int lua_dict_lex(lua_State *L) {
   if (k_mode == 0) { lua_pushnil(L); return 1; }
   const char *dict_path = luaL_checkstring(L, 1);
   const char *cache_path = luaL_optstring(L, 2, "");
+  // 形码（2026-12-08）：第 3 参 = xingma → 关词典繁→简归一化（码由字形派生）。
+  const bool xingma = lua_toboolean(L, 3) != 0;
+  const bool t2s = !xingma;
   if (!g_loaded.load() || !dict_path || !dict_path[0]) {
     lua_pushnil(L);
     return 1;
@@ -3790,13 +3793,13 @@ int lua_dict_lex(lua_State *L) {
   rime_llm_dict_lex::LexResult res;
   bool ok = nv_expect && cache_path[0] &&
             rime_llm_dict_lex::LoadCache(cache_path, dict_path, nv_expect,
-                                         &res);
+                                         &res, t2s);
   if (!ok) {
     // 推导源快照（短持锁拷贝）；推导与建 trie 都在推理锁外。
     std::vector<std::string> texts;
     std::vector<std::vector<std::vector<std::string>>> base;
     rime_llm_beam::Beam::Instance().SnapshotForLex(&texts, &base);
-    ok = rime_llm_dict_lex::Derive(dict_path, texts, base, &res);
+    ok = rime_llm_dict_lex::Derive(dict_path, texts, base, &res, t2s);
     if (ok && cache_path[0])
       rime_llm_dict_lex::SaveCache(cache_path, res);
   }
