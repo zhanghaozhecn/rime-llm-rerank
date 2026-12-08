@@ -572,6 +572,14 @@ false），所以 12-01 时代写过 `ngram_group: true` 的机器也会自动�
 - 冒烟：`cpp/smoke_beam.lua`（C++ 质量/延迟）、`cpp/smoke_beam_filter.lua`
   （Lua 接线：候选 1/2、前缀 span、CE 窗排除）。
 
+> **2026-12-07/08 源码版新增，插件版未同步**：带调设计词表（地球拼音）、整句先验
+> 两张**用户可编辑表**——`sentence_bias.tsv`（多音词偏置 C/W，与编码相关）与
+> `sentence_rewrites.tsv`（异形词转换，非规范形→规范形，与编码无关）。得/地消歧走
+> 方案层拼写分工（轻声 de 拼 `de-`，裸 `de` = 得/德），属方案数据，插件版换同目录
+> dict/schema 即可用；**beam 内先验与终态文本改写需要改 C++**（`LexEntry.prior` +
+> trie 边 `chan` + Result 文本改写 + 缓存 v4），插件版 `cpp/llm_beam.cc` 尚未移植。
+> 详见源码版 README「带调方案设计词表 + 整句先验」节。
+
 ### N-gram 组句候选（2026-11-23 第②段，插件版能力子集）
 
 > **2026-12-03 晚已退役**：插件整句模式只保留 LLM beam；安装器不再提供
