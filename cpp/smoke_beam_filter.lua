@@ -124,13 +124,19 @@ local nbeam = 0
 for _, c in ipairs(OUT) do
   if c.type == "ngram_group" then nbeam = nbeam + 1 end
 end
-check("A3 全自信只显示 1 条 beam 句", nbeam == 1, "nbeam=" .. nbeam)
+-- 2026-12-10 槽位 3sp：top + 第二句 + 前缀（全自信也显示第二句——竖排
+-- 候选框不再限制长句，用户令）。旧断言「全自信只显示 1 条」废弃。
+check("A3 3sp：显示 top + 第二句（nbeam>=2）", nbeam >= 2, "nbeam=" .. nbeam)
+check("A3b 候选 2 为第二句（满覆盖）",
+      OUT[2] and OUT[2].text ~= "今天天气" and OUT[2]._end == 13,
+      OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
 -- 2026-12-06 直通：无 CE 窗（层1/准入/评分全跳过）——W 行 flags=nofreq、
 -- window = 透传序（beam 置顶在前）；旧「beam 不进 CE 窗」语义在 G 段回退
 -- 路径复验。
 do
   local w = lastw()
-  check("A4 直通 W 行 flags=nofreq", w and w.flags == "nofreq",
+  check("A4 直通 W 行 flags 含 nofreq（v10 可带 ,wr/,uf）",
+        w and w.flags and w.flags:find("nofreq", 1, true) ~= nil,
         w and tostring(w.flags))
   check("A4b 直通 window 前 20 = 透传序（beam 在前）",
         w and w.win and w.win[1] == "今天天气", w and table.concat(w.win or {}, ","))
@@ -143,9 +149,13 @@ run({ mkc("今天天气", 0, 4), mkc("具体", 0, 4), mkc("今天", 0, 2) },
     "jttqzm", 6)
 check("B1 候选 1 = 今天天气真美", OUT[1] and OUT[1].text == "今天天气真美",
       OUT[1] and OUT[1].text)
-check("B2 候选 2 = 自信前缀 今天天气@4",
-      OUT[2] and OUT[2].text == "今天天气" and OUT[2]._end == 4,
+-- 2026-12-10 3sp：候选 2 = 第二句（满覆盖），候选 3 = 自信前缀 今天天气@4
+check("B2 候选 2 = 第二句（满覆盖）",
+      OUT[2] and OUT[2].text ~= "今天天气真美" and OUT[2]._end == 6,
       OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
+check("B2b 候选 3 = 自信前缀 今天天气@4",
+      OUT[3] and OUT[3].text == "今天天气" and OUT[3]._end == 4,
+      OUT[3] and (OUT[3].text .. "@" .. tostring(OUT[3]._end)))
 
 -- C：有上文（非空 ctx）同链路；引擎仍无满覆盖词 → 保持置顶
 run({ mkc("今天", 0, 7), mkc("天气", 7, 13) },
@@ -174,8 +184,9 @@ check("E2 beam 词（ngram_group）在满覆盖层首位",
 check("E3 此时不出自信前缀（ngram_group 恒 1 条）", ngrp3 == 1,
       "ngroup=" .. ngrp3)
 local wr = WROWS[#WROWS]
-check("E4 W 行 ok + flags=nofreq（直通标记）",
-      wr and wr.status == "ok" and wr.flags == "nofreq",
+check("E4 W 行 ok + flags 含 nofreq（直通标记；v10 可带 ,wr/,uf）",
+      wr and wr.status == "ok" and wr.flags
+        and wr.flags:find("nofreq", 1, true) ~= nil,
       wr and (tostring(wr.status) .. "/" .. tostring(wr.flags)))
 check("E5 W window = 透传序（引擎序 + beam 追加）",
       wr and wr.win and wr.win[1] == "水务" and wr.win[2] == "水雾"

@@ -57,6 +57,9 @@ struct WordCand {
   double alpha = 0.0; // 路径质量 h.total()（跨路径 logaddexp 合并）
   double share = 0.0; // alpha / 末位置桶总质量（0..1；剪枝截尾 → 略偏高）
   int pieces = 1;     // 构成 piece 数（多 piece = 相邻 token 拼接）
+  // 2026-12-10：该词码是否完整全拼。OOV 池只收 full=true；rank_words
+  //（层内提权池）不过滤——简拼输入也要能提权。
+  bool full = true;
 };
 
 // CE step1 合批（2026-12-05）：lua 在 beam_sentences 前把评分窗超集候选
@@ -76,6 +79,16 @@ struct ExtraOut {
   std::vector<std::vector<float>> logits;  // 每行全词表 logits（抓取副本）
 };
 
+// 用户词频先验命中（2026-12-09 控制台协议 v10，两版同构）：首选路径上
+// 实际吃到 bonus 的 token（只记 bonus>0 的多字词；单字/未命中不出现）。
+struct UserHit {
+  std::string text;    // token 词面
+  int start = 0;       // 覆盖 code 起点（绝对偏移，与 rank_words 同坐标）
+  int end = 0;         // 覆盖 code 终点
+  double eff = 0.0;    // 查询 eff（已按 uf_tick 衰减）
+  float bonus = 0.0f;  // 实际加到 token 边 chan 上的 nats
+};
+
 struct Result {
   bool ok = false;
   std::vector<Sentence> sentences;   // 分数降序、文本去重
@@ -84,12 +97,22 @@ struct Result {
   int prefix_end = 0;                // prefix 覆盖的 code 偏移
   int n_tokens = 0;                  // 首选句 token 数
   double pfull = 0.0;                // 整句置信 p_末（调试 GUI B 行，2026-12-04）
+  // 每句置信（2026-12-10 用户令，候选槽位标定依据；与源码版同构）：
+  // 与 sentences 对齐；p_i = 终态位置快照里该句文本的 LM 质量 / 总质量
+  // （与 pj 同口径，p_1 ≈ pfull）。Lua 侧候选 2/3 决策用 sentence_p[2]。
+  std::vector<double> sentence_p;
   std::vector<WordCand> words;       // 词边界候选（share 降序、(text,start,end)
                                      // logaddexp 合并、每 span ≤4、cap 16）
   // 满覆盖重排词池（2026-12-09 用户令）：与 words 同源（merged 后 share 降序），
   // 但每 span ≤8、cap 64——供 filter 把「LLM beam 到的字词」在同类型层内
   // 提权；OOV 仍只用 words 池，两池互不影响。
   std::vector<WordCand> rank_words;
+  // 用户词频先验调试（2026-12-09 控制台协议 v10）：开关 / 查询 tick /
+  // 镜像条目数 + 首选路径命中词（B/U 行数据源）。
+  bool uf_on = false;
+  long long uf_tick = 0;
+  size_t uf_entries = 0;
+  std::vector<UserHit> uf_hits;
   // 免费行扩容（2026-12-05）：终态活性假设导出——词候选 token 序列为某条
   // 路径**前缀**时，score_batch 直接取 ces[k] 当 CE 分量（与 ce_target 同
   // 式：动态行 lse 折算的绝对 CE），该候选不进 decode 行计划。beam 与

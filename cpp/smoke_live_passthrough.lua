@@ -116,13 +116,15 @@ check("1.4 B 摘要行（beam 出句时）", R1.B and #R1.B == 1)
 if R1.C and R1.C[1] then
   local f = {}
   for p in (R1.C[1] .. "|"):gmatch("([^|]*)|") do f[#f + 1] = p end
-  check("1.5 C 行字段数 = 20", #f == 20, #f)
+  check("1.5 C 行字段数 = 26（协议 v10）", #f == 26, #f)
   check("1.6 未计算项为空串（s1/ce/eff/uni/fused/fb/u1）",
         f[4] == "" and f[5] == "" and f[6] == "" and f[7] == ""
         and f[8] == "" and f[16] == "" and f[17] == "",
         table.concat(f, "~", 4, 8))
   check("1.7 win=1（直通全量透传）", f[12] == "1", f[12])
-  check("1.8 首位 eng=1（引擎原序）", f[2] == "1", f[2])
+  -- 层内 beam 排序（v10，2026-12-10）后首位不一定是引擎第 1 个候选：
+  -- 只要求 eng 字段有效（引擎序/追加候选位次）。
+  check("1.8 首位 eng >= 1", (tonumber(f[2]) or 0) >= 1, f[2])
 end
 if R1.L and R1.L[1] then
   local n = select(2, R1.L[1]:gsub("|", ""))

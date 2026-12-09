@@ -1075,7 +1075,8 @@ end
 -- 造词规则仿 rime encoder + 字词模式短 beam（重做后另开）；A/B 实验
 -- RIME_LLM_OOV=1 强制开；RIME_LLM_OOV_MAX / _MIN_SHARE / _MAX_COV 同源码版。
 local OOV = {
-    on        = (os.getenv("RIME_LLM_OOV") == "1"),
+    -- 2026-12-10 用户令：默认开（与源码版 g_oov_on 同语义，RIME_LLM_OOV=0 关）
+    on        = (os.getenv("RIME_LLM_OOV") ~= "0"),
     max       = tonumber(os.getenv("RIME_LLM_OOV_MAX") or "") or 3,
     min_share = tonumber(os.getenv("RIME_LLM_OOV_MIN_SHARE") or "") or 0.02,
     max_cov   = tonumber(os.getenv("RIME_LLM_OOV_MAX_COV") or "") or 12,
@@ -2883,7 +2884,11 @@ return function(translation, env)
             beam_dbg = { text = top.text or "", pfull = br.pfull,
                          fc = br.full_confident,
                          prefix = br.prefix, pend = br.prefix_end,
-                         rank_words = br.rank_words }
+                         rank_words = br.rank_words,
+                         -- 协议 v10（2026-12-09）：用户词频先验状态 + 首选
+                         -- 路径命中词（B/U 行数据源，与源码版同构）
+                         uf_on = br.uf_on, uf_tick = br.uf_tick,
+                         uf_entries = br.uf_entries, uf_hits = br.uf_hits }
             local function mk(end_off, text, words)
                 if type(text) ~= "string" or text == "" or end_off <= 0
                         or end_off > #code then return nil end
@@ -2893,7 +2898,6 @@ return function(translation, env)
                 return { cand = c, text = text, words = words or {} }
             end
             local b1 = mk(#code, top.text, top.words)
-            local b2 = nil
             if b1 and has_full_word then
                 -- 满覆盖词存在：不置顶、不出前缀。同文本（非 sentence）候选
                 -- 已在引擎列表 → 不重复注入；否则补一条，照常进准入/CE/融合/
@@ -2914,12 +2918,31 @@ return function(translation, env)
                 if not dup then merged[#merged + 1] = b1.cand end
                 all = merged
             elseif b1 then
-                if not br.full_confident and type(br.prefix) == "string"
-                        and br.prefix ~= "" and (br.prefix_end or 0) > 0
-                        and br.prefix_end < #code then
-                    -- 不全自信：最长自信（严格）前缀——按词路径裁剪。
-                    -- 2026-12-03 用户定案：全自信时只显示候选 1（第二句会把
-                    -- 长句的候选框撑得过长），不再出第二句。
+                -- 候选槽位（2026-12-10 用户令，与源码版 RIME_LLM_SENT_SLOTS
+                -- 同构）：竖排候选框下不再限制长句；默认 3sp = top + 第二句
+                -- + 自信前缀。离线标定（69 句失败集）2p steps198/act203 →
+                -- 3sp 129/135；3ps 步数同但选第二句名次 +1，故默认 3sp。
+                -- _G.llm_sent_slots 可覆盖（1/2p/2s/3sp/3ps）。
+                local mode = _G.llm_sent_slots or "3sp"
+                local tau = tonumber(_G.llm_sent_c2_tau) or 0.0
+                local s2 = br.sentences and br.sentences[2]
+                local p2 = (type(br.sp) == "table" and br.sp[2]) or 0.0
+                local sec_ok = type(s2) == "table" and type(s2.text) == "string"
+                        and s2.text ~= "" and s2.text ~= b1.text
+                        and p2 >= tau
+                local pfx_ok = (not br.full_confident)
+                        and type(br.prefix) == "string" and br.prefix ~= ""
+                        and (br.prefix_end or 0) > 0
+                        and br.prefix_end < #code
+                local slots = {}
+                local function push_second()
+                    if not sec_ok then return end
+                    local sc = mk(#code, s2.text, s2.words)
+                    if sc then slots[#slots + 1] = sc end
+                end
+                local function push_prefix()
+                    if not pfx_ok then return end
+                    -- 最长自信（严格）前缀——按词路径裁剪
                     local pw = {}
                     for _, w in ipairs(top.words or {}) do
                         if type(w.e) ~= "number" or w.e > br.prefix_end then
@@ -2927,13 +2950,28 @@ return function(translation, env)
                         end
                         pw[#pw + 1] = w
                     end
-                    b2 = mk(br.prefix_end, br.prefix, pw)
+                    local sc = mk(br.prefix_end, br.prefix, pw)
+                    if sc then slots[#slots + 1] = sc end
+                end
+                if mode == "2p" then
+                    push_prefix()
+                elseif mode == "2s" then
+                    push_second()
+                    if not sec_ok then push_prefix() end
+                elseif mode == "3ps" then
+                    push_prefix()
+                    push_second()
+                elseif mode ~= "1" then   -- 3sp（默认）
+                    push_second()
+                    push_prefix()
                 end
                 beam_cands = { b1 }
                 beam_texts = { [b1.text] = true }
-                if b2 and b2.text ~= b1.text then
-                    beam_cands[#beam_cands + 1] = b2
-                    beam_texts[b2.text] = true
+                for _, sc in ipairs(slots) do
+                    if sc.text ~= b1.text and not beam_texts[sc.text] then
+                        beam_cands[#beam_cands + 1] = sc
+                        beam_texts[sc.text] = true
+                    end
                 end
                 -- [整句词频归因]：显示句/前缀的组句词路径登记进环形表
                 local ring = _G.llm_gen_paths
@@ -3190,46 +3228,55 @@ return function(translation, env)
                 out[#out + 1] = c
             end
         end
-        -- 满覆盖层 beam 排序（2026-12-09 用户令）：**类型分层仍是第一优先级**
-        -- ——满覆盖精确 > 联想/补全，单字整读 > 前缀简拼；同层内 LLM beam 到
-        -- 的字词按 share 名次在前，没 beam 到的保持引擎原序。只重排满覆盖
-        -- （start==seg_start ∧ end==seg_end）候选；其余候选与 OOV 保持原相对
-        -- 次序（OOV 恒尾）。零额外推理：只用 beam 已有的 rank_words 池。
+        -- 层内 beam 排序（2026-12-09 用户令；2026-12-10 扩到全窗口）：
+        -- **类型分层仍是第一优先级**——span 降序 → 同 span 精确在联想/补全
+        -- 前 → 单字整读在前缀简拼/纠错前；**层间顺序不变**，只在层内把 LLM
+        -- beam 到的字词按 rank_words 名次前置，未命中保持引擎原序。收集窗口
+        -- 内所有候选（不只满覆盖）都参与；OOV 恒尾、候选 1/2 恒置顶。
+        -- 零额外推理：只用 beam 已有的 rank_words 池。
         -- A/B：RIME_LLM_SENT_WORDRANK=0 关（回到纯引擎序）。
         local rw = beam_dbg and beam_dbg.rank_words
         local wrank_on = os.getenv("RIME_LLM_SENT_WORDRANK") ~= "0"
+        -- 协议 v10（2026-12-09）：C 行尾 whit/wrank/wtier 证据表（键 = 候选
+        -- 对象）与 W flags 用的 wr 标记。
+        local w_wordrank = false
+        local wtags = {}
         if wrank_on and rw and #rw > 0 then
             local rank = {}
             for i, w in ipairs(rw) do
                 rank[w.text .. "\t" .. w.start .. "\t" .. w["end"]] = i
             end
-            local pinned, full, rest, oov = {}, {}, {}, {}
+            local pinned, seq = {}, {}
             for _, c in ipairs(out) do
                 if beam_texts and beam_texts[c.text] then
                     pinned[#pinned + 1] = c
-                elseif c.type == "llm_oov" then
-                    oov[#oov + 1] = c
                 else
-                    local s, e2 = cand_span(c)
-                    if s == seg_start and e2 == seg_end
-                            and not cand_is_sentence(c) then
-                        full[#full + 1] = c
-                    else
-                        rest[#rest + 1] = c
-                    end
+                    -- OOV 注入词与同层一起排序（2026-12-10：生成侧只留
+                    -- 完整全拼词，不再是缩写片段/同音洪水，无需恒尾）
+                    seq[#seq + 1] = c
                 end
             end
-            if #full > 0 then
+            if #seq > 0 then
+                w_wordrank = true
                 local syl = syll_chars_table()
                 local items = {}
-                for i, c in ipairs(full) do
+                for i, c in ipairs(seq) do
                     local s, e2 = cand_span(c)
-                    local r = rank[c.text .. "\t" .. (s - seg_start)
-                                 .. "\t" .. (e2 - seg_start)]
-                    local tier = 0
                     local nch = (utf8 and utf8.len and utf8.len(c.text)
                                  or #c.text)
-                    if syl and nch == 1 then
+                    -- span（层键）：end - seg_start；无 start/end → 字数
+                    local span = nch
+                    if s and e2 and s >= seg_start and e2 > s
+                            and e2 <= #code + seg_start then
+                        span = e2 - seg_start
+                    end
+                    local r
+                    if s and e2 then
+                        r = rank[c.text .. "\t" .. (s - seg_start)
+                                 .. "\t" .. (e2 - seg_start)]
+                    end
+                    local tier = 0
+                    if syl and nch == 1 and s and e2 then
                         local s0, e0 = s - seg_start, e2 - seg_start
                         if s0 >= 0 and e0 > s0 and e0 <= #code then
                             local _, key = syll_judge(syl, c.text,
@@ -3238,16 +3285,23 @@ return function(translation, env)
                         end
                     end
                     items[#items + 1] = {
-                        i = i, c = c,
+                        i = i, c = c, nch = nch, span = span,
                         comp = cand_is_completion(c) and 1 or 0,
                         tier = tier,
                         hit = r and 1 or 0,
                         rank = r or 0,
                     }
+                    wtags[c] = { hit = r and 1 or 0, rank = r or 0,
+                                 tier = tier }
                 end
+                -- 层间顺序不变：span 降序 → 精确在联想前 → 单字整读层在前；
+                -- 层内 beam 命中按 rank 前置，未命中保持引擎原序（i 稳定）。
                 table.sort(items, function(a, b)
+                    if a.span ~= b.span then return a.span > b.span end
                     if a.comp ~= b.comp then return a.comp < b.comp end
-                    if a.tier ~= b.tier then return a.tier < b.tier end
+                    if a.nch == 1 and b.nch == 1 and a.tier ~= b.tier then
+                        return a.tier < b.tier
+                    end
                     if a.hit ~= b.hit then return a.hit > b.hit end
                     if a.rank ~= b.rank then return a.rank < b.rank end
                     return a.i < b.i
@@ -3255,17 +3309,22 @@ return function(translation, env)
                 local ord = {}
                 for _, x in ipairs(pinned) do ord[#ord + 1] = x end
                 for _, x in ipairs(items) do ord[#ord + 1] = x.c end
-                for _, x in ipairs(rest) do ord[#ord + 1] = x end
-                for _, x in ipairs(oov) do ord[#ord + 1] = x end
                 out = ord
             end
         end
         -- 常开语料 W ok：window/final = 透传序前 20；flags=nofreq（研究侧
-        -- 剔 CE 算术，与源码版同款）
+        -- 剔 CE 算术，与源码版同款）；协议 v10 追加 wr（层内 beam 排序跑
+        -- 了）/ uf（beam 用户词频在首选路径有命中）。
+        local wflags = "nofreq"
+        if w_wordrank then wflags = wflags .. ",wr" end
+        if beam_dbg and type(beam_dbg.uf_hits) == "table"
+                and #beam_dbg.uf_hits > 0 then
+            wflags = wflags .. ",uf"
+        end
         if wid then
             local fin20 = texts_of(out, 20)
             _G.llm_write_w(wid, ctx_src, code, context, engine_top, win20,
-                           fin20, tick, "ok", "", false, "nofreq",
+                           fin20, tick, "ok", "", false, wflags,
                            comp_positions(win20, comp_of) .. ";" ..
                            comp_positions(fin20, comp_of))
         end
@@ -3288,6 +3347,16 @@ return function(translation, env)
                 live_esc(ctx_src), live_esc(context),
                 tostring(_G.user_freq_tick or 0), 0, "1", #out, "0", ""))
             if beam_dbg then
+                -- 协议 v10（2026-12-09）：B 尾追用户词频状态（与源码版同构）
+                -- uf_on|uf_tick|uf_hits|uf_bonus|rank_n
+                local ufh = type(beam_dbg.uf_hits) == "table"
+                            and beam_dbg.uf_hits or {}
+                local ufb = 0
+                for _, h in ipairs(ufh) do
+                    ufb = ufb + (tonumber(h.bonus) or 0)
+                end
+                local rn = type(beam_dbg.rank_words) == "table"
+                           and #beam_dbg.rank_words or 0
                 live(table.concat({
                     "B", os.date("%H:%M:%S"), live_esc(code),
                     live_esc(beam_dbg.text or ""),
@@ -3296,8 +3365,26 @@ return function(translation, env)
                     beam_dbg.fc and "1" or "0",
                     live_esc(type(beam_dbg.prefix) == "string"
                              and beam_dbg.prefix or ""),
-                    tostring(beam_dbg.pend or 0)
+                    tostring(beam_dbg.pend or 0),
+                    beam_dbg.uf_on and "1" or "0",
+                    tostring(beam_dbg.uf_tick or 0),
+                    tostring(#ufh),
+                    string.format("%.2f", ufb),
+                    tostring(rn)
                 }, "|"))
+                -- U 行：首选路径用户词频命中词（i|word|slice|eff|bonus）
+                for i, h in ipairs(ufh) do
+                    if i > 8 then break end
+                    local hs = tonumber(h.start) or 0
+                    local he = tonumber(h["end"]) or 0
+                    live(table.concat({
+                        "U", os.date("%H:%M:%S"), live_esc(code), tostring(i),
+                        live_esc(h.text or ""),
+                        live_esc(code:sub(hs + 1, he)),
+                        string.format("%.1f", tonumber(h.eff) or 0),
+                        string.format("%.2f", tonumber(h.bonus) or 0)
+                    }, "|"))
+                end
             end
             local emitted = 0
             for i, c in ipairs(out) do
@@ -3306,10 +3393,16 @@ return function(translation, env)
                 local s, e2 = cand_span(c)
                 local full = (s == seg_start and e2 == seg_end
                               and not cand_is_sentence(c)) and "1" or "0"
+                local tg = wtags[c]
                 live(table.concat({
                     "C", tostring(eng_rank[c.text] or 0), live_esc(c.text),
                     "", "", "", "", "", full, "0", tostring(i), "1",
-                    "", "", "", "", "", "0", "0", ""
+                    "", "", "", "", "", "0", "0", "",
+                    "", "",
+                    live_esc(c.type or ""),
+                    tg and tostring(tg.hit) or "0",
+                    tg and tostring(tg.rank) or "0",
+                    tg and tostring(tg.tier) or ""
                 }, "|"))
             end
         end
@@ -4041,23 +4134,9 @@ return function(translation, env)
                 end
                 return a.i < b.i
             end)
-            -- OOV 注入词不参与 span 排序、恒置菜单尾（2026-12-04 晚定案，
-            -- 与源码版同构）：多 piece 片段/同音变体的 share 天然顶格，span
-            -- 降序会把它们顶到菜单上部冒泡词典候选；置尾后词典候选永不
-            -- 位移，真 OOV 词翻页可达（≤ OOV.max 条）。
-            local oov_tail = {}
-            local wq = 0
-            for i = 1, #seq do
-                if seq[i].c.type == "llm_oov" then
-                    oov_tail[#oov_tail + 1] = seq[i].c
-                else
-                    wq = wq + 1
-                    seq[wq] = seq[i]
-                end
-            end
-            for i = #seq, wq + 1, -1 do seq[i] = nil end
+            -- 2026-12-10 用户令：OOV 注入词与同层候选一起排序（生成侧已
+            -- 收窄到完整全拼词，不再是 share 顶格的缩写片段/同音变体）。
             for _, x in ipairs(seq) do out[#out + 1] = x.c end
-            for _, c in ipairs(oov_tail) do out[#out + 1] = c end
         else
             for _, c in ipairs(ordered) do out[#out + 1] = c end
             for _, e in ipairs(layer1) do

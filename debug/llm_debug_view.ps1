@@ -34,6 +34,19 @@
                                                        显示在专属列、CE 格恢复纯 CE；
                                                        2026-11-21 v7 曾折进 CE 格——
                                                        T1 字-音节偏置上线后命中不再恒 0）
+                                                       v10（2026-12-09）尾追三字段
+                                                       （整句直通）：whit=满覆盖层 beam
+                                                       命中、wrank=rank_words 名次（1 基）、
+                                                       wtier=单字前缀简拼层
+   B|HH:MM:SS|code|top|pfull|conf|prefix|prefix_end|uf_on|uf_tick|uf_hits|uf_bonus|rank_n
+                                                       整句 beam 摘要（v9/v10）：top=
+                                                       首选句、pfull=整句置信、conf=1
+                                                       全自信、prefix=自信前缀；v10
+                                                       尾五字段 = beam 用户词频先验
+                                                       开关/tick/命中词数/bonus 合计/
+                                                       rank_words 大小
+   U|HH:MM:SS|code|i|word|slice|eff|bonus            用户词频命中（v10）：首选路径上
+                                                       吃到 bonus 的 token，每词一行
    S|HH:MM:SS|reason|input|src                        跳过原因：pattern/ctx_empty/
                                                        not_ready/ctx_short/scores_nil/
                                                        score_failed/few_candidates；
@@ -361,7 +374,7 @@ function Update-Current {
   }
   $i = 0
   foreach ($r in $inv.rows) {
-    [void]$script:grid.Rows.Add(($i + 1), (Get-WordText $r), (Get-FusedProc $r $wFuL),
+    [void]$script:grid.Rows.Add(($i + 1), (Get-WordText $r $inv), (Get-FusedProc $r $wFuL),
       (Get-FbProc $r $wFbL $wFbE), (Get-U1Proc $r $wU1L $wUni),
       (Get-CeProc $r $wCeL $wCeC), (Get-BiasProc $r $wSdL))
     if ($r.win -eq '0') {
@@ -410,10 +423,20 @@ function Pad-L([string]$s, [int]$w) {
 }
 
 # 词列文本：token 边界段显（v7 seg，如 cm/ak；单 token 词服务端原样发）
-# 优先，空（旧发送端/尾窗）回退原词。参数 = 行哈希表
-function Get-WordText($r) {
-  if ($r.seg) { return $r.seg }
-  return $r.word
+# 优先，空（旧发送端/尾窗）回退原词。参数 = 行哈希表 + 本窗 inv。
+# v10（2026-12-09）证据标签（与源码版 WeaselLLMDebug 同口径）：
+#   P1 = beam 候选 1（首选句置顶槽）、B<n> = 满覆盖层 beam 命中名次、
+#   T1 = 单字前缀简拼/纠错层、◇ = OOV 注入词（紧跟词面）
+function Get-WordText($r, $inv) {
+  $pre = ''
+  if ($inv -and $inv.beamTop -and $r.word -eq $inv.beamTop) { $pre += 'P1 ' }
+  if ($r.whit -eq '1' -and $r.wrank -and $r.wrank -ne '0') {
+    $pre += ('B' + $r.wrank + ' ')
+  }
+  if ($r.wtier -eq '1') { $pre += 'T1 ' }
+  $base = $(if ($r.seg) { $r.seg } else { $r.word })
+  if ($r.type -eq 'llm_oov') { $base = '◇' + $base }
+  return $pre + $base
 }
 
 # 句子 CE 列内容（协议 v8 T 行第 4 字段 sum + 第 5 字段 csv）：
@@ -515,7 +538,7 @@ function Get-InvRowText($inv) {
   # 推理行：◆ 时间 输入 词1,词2,词3（前 3 词；C 行到达时补齐；有 token
   # 段显（v7 seg）用段显——与"词"列同口径）
   $words = ($inv.rows | Select-Object -First 3 |
-    ForEach-Object { Get-WordText $_ }) -join ','
+    ForEach-Object { Get-WordText $_ $inv }) -join ','
   if ($words) { return ('◆ {0} {1} {2}' -f $inv.t, $inv.input, $words) }
   return ('◆ {0} {1}' -f $inv.t, $inv.input)
 }
@@ -598,7 +621,10 @@ function Handle-Line {
                 seq = $script:invSeq
                 rows = [System.Collections.Generic.List[object]]::new()
                 # 协议 v8：本窗句子 CE 行（T 行；无 = 空表）
-                sent = [System.Collections.Generic.List[object]]::new() }
+                sent = [System.Collections.Generic.List[object]]::new()
+                # 协议 v9/v10：beam 摘要（B 行；beamTop = 首选句，用于词列 P1）
+                beamTop = ''
+                ufOn = ''; ufTick = ''; ufHits = ''; ufBonus = ''; rankN = '' }
       $script:invList.Add($inv)
       while ($script:invList.Count -gt 50) { $script:invList.RemoveAt(0) }
       $script:viewIdx = $script:invList.Count - 1
@@ -627,7 +653,13 @@ function Handle-Line {
                        # v6: 有符号词码对分数（+200/+100/-5/0）
                        sdelta = $(if ($f.Count -gt 18) { $f[18] } else { '' })
                        # v7: token 边界段显（"词"列 cm/ak；空=显示原词）
-                       seg = $(if ($f.Count -gt 19) { $f[19] } else { '' }) })
+                       seg = $(if ($f.Count -gt 19) { $f[19] } else { '' })
+                       # v9: 候选类型（llm_oov = OOV 注入词）
+                       type = $(if ($f.Count -gt 22) { $f[22] } else { '' })
+                       # v10（2026-12-09）: 满覆盖层 beam 命中/名次/单字层
+                       whit = $(if ($f.Count -gt 23) { $f[23] } else { '' })
+                       wrank = $(if ($f.Count -gt 24) { $f[24] } else { '' })
+                       wtier = $(if ($f.Count -gt 25) { $f[25] } else { '' }) })
       if (-not $script:paused -and $script:viewIdx -eq ($script:invList.Count - 1)) {
         Update-Current
       }
@@ -642,6 +674,38 @@ function Handle-Line {
           }
         }
       }
+    }
+    'B' {
+      # 协议 v9/v10（2026-12-04 / 2026-12-09）：整句 beam 摘要——挂在当前
+      # 窗（最后一条 L）。插件查看器无独立整句区：摘要 + 用户词频先验状态
+      # 走合并流灰字事件（与源码版 WeaselLLMDebug「整句模式区」同信息量）。
+      if ($f.Count -lt 8) { return }
+      if ($script:invList.Count -eq 0) { return }
+      $inv = $script:invList[$script:invList.Count - 1]
+      $inv.beamTop = $f[3]
+      $conf = $(if ($f[5] -eq '1') { ' ✓自信' } else { '' })
+      $msg = '{0} 整句 beam：{1}  pfull={2}{3}' -f $f[1], $f[3], $f[4], $conf
+      if ($f.Count -gt 12) {
+        $inv.ufOn = $f[8]; $inv.ufTick = $f[9]
+        $inv.ufHits = $f[10]; $inv.ufBonus = $f[11]; $inv.rankN = $f[12]
+        if ($f[8] -eq '1') {
+          $msg += ' · 词频先验 命中{0}词 +{1} nats · rank词 {2}' -f `
+            $f[10], $f[11], $f[12]
+        } else {
+          $msg += ' · 词频先验 关'
+        }
+      }
+      if ($f[6]) { $msg += ' · 前缀 {0}@{1}' -f $f[6], $f[7] }
+      Add-Stream 'evt' $msg 0
+      if (-not $script:paused -and $script:viewIdx -eq ($script:invList.Count - 1)) {
+        Update-Current
+      }
+    }
+    'U' {
+      # 协议 v10（2026-12-09）：用户词频命中词（首选路径 token）
+      if ($f.Count -lt 8) { return }
+      Add-Stream 'evt' ('{0} 词频命中 {1}（{2}）eff={3} +{4} nats' -f
+        $f[1], $f[4], $f[5], $f[6], $f[7]) 0
     }
     'T' {
       # 协议 v8（2026-11-30）：句子 CE 行——T|time|code|seg|sum|ce_csv|sel。

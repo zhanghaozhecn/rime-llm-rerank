@@ -1,5 +1,34 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-10 整句层内排序 + OOV 收窄（与源码版同步）**：
+> - **层内重排扩到全窗口**：收集窗口内全部候选按 span 降序 → 精确在联想前
+>   → 单字整读层 → beam 命中名次排序，层间顺序不变（12-09 只重排满覆盖）。
+> - **OOV 生成收窄 + 不再恒尾**：C++ beam 的 OOV 池只收**完整全拼**词
+>   （音节边全 type 0；零声母 a/e/o 需输入显式 `'`，`RIME_LLM_OOV_ZERO_APOS=0`
+>   关；`rank_words` 不过滤——简拼照常提权）；Lua 侧 OOV 与同层候选一起排序
+>   （直通与 FUSION 回退两路径都改）。
+> - **调试协议 v10**（`user/llm_filter.lua` + `debug/llm_debug_view.ps1`）：
+>   B 尾 `uf_on|uf_tick|uf_hits|uf_bonus|rank_n`、新 `U` 行、C 尾
+>   `whit|wrank|wtier`、W flags `wr|uf`；查看器词列标签 `P1/B<n>/T1/◇`，
+>   B/U 走合并流灰字事件。
+> - **候选槽位 3sp（与源码版同步，2026-12-10 用户令）**：C++ beam 导出
+>   `sentence_p`（每句置信），Lua 侧候选 = top 句 + **第二句** + **自信前缀**
+>   （竖排候选框不再限制长句）；离线标定失败集 2p `steps198/actions203` →
+>   3sp `129/135`，3ps 步数同但选第二句名次 +1。`_G.llm_sent_slots` 可覆盖
+>   （1/2p/2s/3sp/3ps），`_G.llm_sent_c2_tau` 默认 0。OOV 默认开
+>   （`RIME_LLM_OOV=0` 关）。
+> - **方案 A / 免费 CE 扩面 / CE2 暂未移植（源码版先行）**：源码版 12-10
+>   二轮把免费 CE 扩到**全部同起点候选**（单 token 取 ctx 根行 CE1、路径前缀
+>   取每步绝对 CE），并默认对未覆盖的 2-token 候选批量补 CE2（≈6–20ms/键）；
+>   wx1000 失败集步内名次 rank≥5 8→4、≥10 3→1（步数不变）。插件需要先把
+>   beam `Result.paths`（token + 每步 CE）导出到 Lua，再实现层内 CE 比较与
+>   2-token 补算；**当前插件仍保持「层内 beam 命中名次」口径**。源码版实测
+>   结论：层间混排（非满覆盖排到满覆盖前）名次显著变差、步数不变，决定
+>   **保持 span 降序分层**。
+> - 冒烟：`smoke_beam_filter` **22/22**（A3/B2 改为 3sp 语义：全自信也显示
+>   第二句、候选 3 = 前缀）、`smoke_live_passthrough` 13/13、
+>   `smoke_beam_uf` 13/13。
+>
 > **2026-12-09 纠错研究（未发版，仅在源码 dev 树）**：错码容错实验（beam
 > 编辑边/分配策略/Stage 1）只在源码版做，插件版**未移植**；定案（空闲时
 > 单路径重打分）后再按「先插件后源码」同步。研究记录见
@@ -8,7 +37,8 @@
 > **2026-12-09 整句字词重排 + 用户词频进 beam（与源码版同步）**：
 > - **满覆盖层 beam 排序**：类型分层（span / 精确-联想 / 单字整读）仍是
 >   第一优先级；同层内 LLM beam 到的字词按 `rank_words`（每 span ≤8、
->   cap 64）名次前置，未命中保持引擎序；候选 1/2 仍置顶、OOV 恒尾。
+>   cap 64）名次前置，未命中保持引擎序；候选 1/2 仍置顶、OOV 恒尾
+>   （12-10 起 OOV 改为与同层一起排序，见上）。
 >   A/B `RIME_LLM_SENT_WORDRANK=0`。
 > - **用户词频进 beam**：`llm.beam_uf_clear/put/erase/now` 把账本增量镜像
 >   进 C++ beam，词级 token 边加 `β·log1p(eff(word,code))`（仅多字词、

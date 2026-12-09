@@ -3726,6 +3726,39 @@ int lua_beam_sentences(lua_State *L) {
   lua_setfield(L, -2, "ms");
   lua_pushnumber(L, (lua_Number)r.pfull);
   lua_setfield(L, -2, "pfull");
+  // 每句置信（2026-12-10，与源码版 Result.sentence_p 同构）：数组，与
+  // sentences 对齐——Lua 候选槽位（第二句 vs 前缀）决策用 sp[2]。
+  lua_newtable(L);
+  for (size_t i = 0; i < r.sentence_p.size(); i++) {
+    lua_pushnumber(L, (lua_Number)r.sentence_p[i]);
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_setfield(L, -2, "sp");
+  // 用户词频先验调试（2026-12-09 协议 v10，与源码版 B/U 行同源）：
+  // uf_on/uf_tick/uf_entries + uf_hits[{text,start,end,eff,bonus}]。
+  lua_pushboolean(L, r.uf_on ? 1 : 0);
+  lua_setfield(L, -2, "uf_on");
+  lua_pushinteger(L, (lua_Integer)r.uf_tick);
+  lua_setfield(L, -2, "uf_tick");
+  lua_pushinteger(L, (lua_Integer)r.uf_entries);
+  lua_setfield(L, -2, "uf_entries");
+  lua_newtable(L);
+  for (size_t i = 0; i < r.uf_hits.size(); i++) {
+    const rime_llm_beam::UserHit &h = r.uf_hits[i];
+    lua_newtable(L);
+    lua_pushstring(L, h.text.c_str());
+    lua_setfield(L, -2, "text");
+    lua_pushinteger(L, (lua_Integer)h.start);
+    lua_setfield(L, -2, "start");
+    lua_pushinteger(L, (lua_Integer)h.end);
+    lua_setfield(L, -2, "end");
+    lua_pushnumber(L, (lua_Number)h.eff);
+    lua_setfield(L, -2, "eff");
+    lua_pushnumber(L, (lua_Number)h.bonus);
+    lua_setfield(L, -2, "bonus");
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_setfield(L, -2, "uf_hits");
   lua_newtable(L);
   for (size_t i = 0; i < r.sentences.size(); i++) {
     const rime_llm_beam::Sentence &s = r.sentences[i];
