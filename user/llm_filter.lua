@@ -830,7 +830,11 @@ local function dict_lex_apply(cfg)
     local cache_path = (dir or rerank_root() or llm_user_dir()) ..
                        "\\beam_lex.bin"
     -- 读音先验（2026-12-08）：sentence_bias.tsv（C 字/读音、W 词/码）。
-    local bias_path = asset_file("sentence_bias.tsv") or ""
+    -- **形码不装**（2026-12-09 修，源码版同款）：先验键 = 字 + 拼音读音，
+    -- 形码码是字母串，会与拼音字面撞键（巧码 `的`=di 命中 `C 的 di -12` →
+    -- beam 把 的 全判给同码的 图/帆/峰）。形码无多音，先验本就无意义。
+    local bias_path = cfg.xingma and "" or
+                      (asset_file("sentence_bias.tsv") or "")
     local ok, stat = pcall(llm.dict_lex, dict_path, cache_path,
                            cfg.xingma and true or false, bias_path)
     local msg = ok and tostring(stat) or "dict_lex error: " .. tostring(stat)

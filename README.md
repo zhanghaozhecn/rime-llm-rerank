@@ -593,7 +593,10 @@ false），所以 12-01 时代写过 `ngram_group: true` 的机器也会自动�
 >   查得 `LexEntry.prior`：全拼类（判据不过、保持编译期表）走 `Beam::ApplyPriors`
 >   **只覆盖先验、不重建表**；换表类随 `ApplyLex` 进 trie（`TrieNode.priors` 与
 >   tids 平行，walk 时并入边 chan）。缓存 **v6** 带先验表签名（路径 + mtime/size）
->   与每条目 prior（表改动自动重推导）。
+>   与每条目 prior（表改动自动重推导）。**形码（xingma）不装先验**（2026-12-09
+>   修，与源码版同规则）：先验键 = 字 + 拼音读音，形码字母码会与拼音字面撞键
+>   （巧码 `的`=di 命中 `C 的 di -12` → 的 全被判给同码的 图/帆）；形码无多音，
+>   先验本就无意义。lua 不传偏置路径 + C++ `lua_dict_lex` 再兜一层。
 > - `sentence_rewrites.tsv`（异形词转换，非规范形→规范形，等长替换）→ 新增
 >   `llm.set_rewrites(path)`；beam 终态文本改写（sentences / 自信前缀 / OOV
 >   词候选），不动搜索与 token 分数。全拼/带调/方言共用；**形码（xingma）

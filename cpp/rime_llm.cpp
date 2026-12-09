@@ -3782,7 +3782,11 @@ int lua_dict_lex(lua_State *L) {
   const bool xingma = lua_toboolean(L, 3) != 0;
   const bool t2s = !xingma;
   // 先验表（2026-12-08）：第 4 参 = sentence_bias.tsv 绝对路径（可空）。
-  const char *prior_path = luaL_optstring(L, 4, "");
+  // **形码忽略**（2026-12-09 修，源码版同款）：先验是「字 + 拼音读音」，
+  // 形码码会与拼音字面撞键（巧码 的=di 命中 C 的 di -12 → 的 全判给同码
+  // 的 图/帆/峰）。lua 侧已传空串，这里再兜一层。
+  const char *prior_path =
+      xingma ? "" : luaL_optstring(L, 4, "");
   if (!g_loaded.load() || !dict_path || !dict_path[0]) {
     lua_pushnil(L);
     return 1;

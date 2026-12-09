@@ -60,11 +60,14 @@ local prior_n2 = tonumber(tostring(r2):match("prior=(%d+)")) or -1
 check("② 缓存 v6 先验签名命中（同 prior）", prior_n2 == prior_n, r2)
 print(string.format("    cache reload %.0fms", ms))
 
--- ③ 形码（xingma=true）仍可推导
+-- ③ 形码（xingma=true）：**必须先验**（2026-12-09 修——形码码会与拼音字面
+--    撞键，如 巧码 的=di 命中 `C 的 di -12`；即使传了偏置路径也必须 prior=0）
 local D_TERRA = os.getenv("SMOKE_DICT_TERRA") or
     [[..\..\rime-llm-ime\bin\data\terra_pinyin.dict.yaml]]
-local r3 = rl.dict_lex(D_TERRA, SMK .. "\\lex_terra_xm.bin", true, "")
-check("③ 形码 t2s=false 推导", type(r3) == "string", r3)
+local r3 = rl.dict_lex(D_TERRA, SMK .. "\\lex_terra_xm.bin", true, BIAS)
+local p3 = tonumber(tostring(r3):match("prior=(%d+)"))
+check("③ 形码 t2s=false 且忽略先验（prior=0）",
+      type(r3) == "string" and p3 == 0, r3)
 -- 还原 luna（避免影响后续冒烟）
 rl.dict_lex(D_LUNA, CACHE, false, BIAS)
 
