@@ -612,6 +612,18 @@ false），所以 12-01 时代写过 `ngram_group: true` 的机器也会自动�
 >   与真实 11 对表均生效。另修 lua `live_esc/live` 定义晚于 `dict_lex_apply`
 >   的既有 bug（debug_fusion 开 + 词典推导即 `attempt to call a nil value`）。
 
+> **2026-12-09 源码版修复：地球拼音编码区音节分隔/Tab（v2026.12.09-3）**
+> - 源码版：组句候选音节顶点改用**引擎音节格**（`live_lattice` 的
+>   SyllableGraph 边 + 按词段「音节数==字数」DP）。旧实现用引擎 syllabary
+>   （带调规范拼写 `jin1`）+ DP，terra 无调输入（`jin`）全 miss → 只剩词边界，
+>   `preedit` 只有词间空格、Tab 不能按音节走。
+> - 插件版本批**无代码改动**：其组句 preedit 走 `reuse_word_preedits`（复用同
+>   span **引擎候选**的 preedit，本身就是引擎切分），terra 正常情况下不需要
+>   自建 DP；仅当某词在引擎候选里缺失时才回落 `gen_preedit`（`syll_chars.tsv`
+>   DP，安装包不带该表 → 无表时只有词间空格）。**Tab 逐音节跳仅源码版**
+>   （官方 rime.dll 的 navigator 只认 C++ Phrase 的 spans）。若插件版在真机
+>   复现同类现象，再按源码版思路移植。
+
 ### N-gram 组句候选（2026-11-23 第②段，插件版能力子集）
 
 > **2026-12-03 晚已退役**：插件整句模式只保留 LLM beam；安装器不再提供
