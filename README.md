@@ -60,7 +60,8 @@
 >   applied + 带调码出句、缓存命中、luna 还原、wugniu applied +
 >   `meqchij→默契`、合成繁体词典 `時間/時間` → 简体 token 词级命中 +
 >   `zyci→时间`、还原）/ smoke_prior_rewrite（6/6：自定义改写生效与清空恢复、
->   luna kept + priors、缓存 v6 先验签名命中、形码 t2s=false 推导）。
+>   luna kept + priors、缓存 v6 先验签名命中、形码 t2s=false 且传偏置路径
+>   仍 prior=0）。
 
 > **2026-12-03 两版进度**：
 > - **CE 口径已同步**：插件版与源码版一致 = **CE1–4 + 尾长项**
