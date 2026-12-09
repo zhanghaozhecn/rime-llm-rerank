@@ -308,6 +308,40 @@ local function stats_load_legacy_uni()
     end
     f:close()
 end
+-- 用户词频 → beam token 先验（2026-12-09 用户令）：把账本镜像到 C++ beam
+--（llm.beam_uf_*）。旧 DLL 无这些函数 → 取到 nil 即静默跳过。载入/切方案
+-- 走全量 clear+put；bump/refund 走单条增量。
+local function beam_uf_fn(name)
+    if llm_prep and llm_prep[name] then return llm_prep[name] end
+    local ok, m = pcall(require, "rime_llm")
+    if ok and m then
+        llm_prep = m
+        return m[name]
+    end
+    return nil
+end
+
+-- 账本代次：载入/切方案 +1；beam 镜像据此判断是否需要全量重灌
+--（bump/refund 走增量并同步代次，不做 O(N) 重建）。2026-12-09。
+_G.user_stats_gen = _G.user_stats_gen or 0
+local beam_uf_gen = -1     -- C++ beam 镜像已同步到的账本代次
+
+local function beam_uf_sync_all()
+    local clr = beam_uf_fn("beam_uf_clear")
+    local put = beam_uf_fn("beam_uf_put")
+    if not clr or not put then return end
+    -- 模型未就绪时 C++ 侧 put 是空操作；不推进代次，等下一次 ensure 重试。
+    if not (llm_prep and llm_prep.is_ready and llm_prep.is_ready()) then
+        return
+    end
+    pcall(clr)
+    if not _G.user_stats then return end
+    for k, e in pairs(_G.user_stats) do
+        local w, c = k:match("^(.-)\t(.*)$")
+        if w then put(w, c, e.d or 0, e.t or 0) end
+    end
+    beam_uf_gen = _G.user_stats_gen or 0
+end
 local stats_schema = nil   -- 内存账本所属方案（切方案时落盘旧账本再重载）
 local function stats_load(sid)
     sid = schema_safe(sid or _G.llm_schema_id)
@@ -347,6 +381,8 @@ local function stats_load(sid)
     end
     _G.user_freq_tick = tick or _G.user_freq_tick or 0
     word_agg_rebuild()          -- 词级聚合索引随账本重建（两级回退查询用）
+    _G.user_stats_gen = (_G.user_stats_gen or 0) + 1
+    beam_uf_sync_all()          -- beam token 先验镜像重建（2026-12-09）
 end
 local function stats_save(sid)
     local f = io.open(ledger_file(sid or stats_schema), "w")
@@ -381,6 +417,15 @@ local function stats_ensure_schema()
     word_agg = nil              -- 聚合索引随账本清空，载入后重建
     stats_load(sid)
 end
+-- 整句模式不跑层1 查询，账本原先只在 commit 时懒加载；filter 在 beam 前
+-- 调此入口：确保账本已载入，且 C++ 镜像对应当前代次（模型未就绪时由
+-- beam_uf_sync_all 跳过，下一次 ensure 重试）。2026-12-09。
+_G.llm_beam_uf_ensure = function()
+    stats_ensure_schema()
+    if _G.user_stats and beam_uf_gen ~= (_G.user_stats_gen or 0) then
+        beam_uf_sync_all()
+    end
+end
 
 -- tick 省略 = 自动 +1（单词条提交）；显式传入 = 提交级 tick（2026-11-26
 -- 整句词频归因：一次 commit 事件只推一个 tick，N 个词共享同值——tick 是
@@ -414,6 +459,15 @@ local function stats_bump(word, code, tick)
     e.t = tick
     if has_cjk(word) then e.c = (e.c or 0) + 1 end
     word_agg_sync(word, code, e)    -- 聚合索引增量同步（两级回退）
+    local uf_put = beam_uf_fn("beam_uf_put")
+    if uf_put then
+        if llm_prep and llm_prep.is_ready and llm_prep.is_ready() then
+            uf_put(word, code or "", e.d, e.t)
+            beam_uf_gen = _G.user_stats_gen or 0   -- 增量已对齐
+        else
+            beam_uf_gen = -1                        -- 未就绪：下次 ensure 全量
+        end
+    end
     stats_dirty = stats_dirty + 1
     if stats_dirty >= FREQ_FLUSH then
         stats_save()
@@ -434,6 +488,15 @@ _G.stats_refund = function(word, code, tick)
     table.remove(e.hist)
     e.d, e.t, e.c = h.d, h.t, (h.c or 0)
     word_agg_sync(word, code, e)    -- 聚合索引随退款还原
+    local uf_put = beam_uf_fn("beam_uf_put")
+    local uf_ers = beam_uf_fn("beam_uf_erase")
+    local ready = llm_prep and llm_prep.is_ready and llm_prep.is_ready()
+    if (e.d or 0) > 0 then
+        if uf_put and ready then uf_put(word, code or "", e.d, e.t) end
+    elseif uf_ers and ready then
+        uf_ers(word, code or "")
+    end
+    beam_uf_gen = ready and (_G.user_stats_gen or 0) or -1
     stats_save()
     stats_dirty = 0
     return true
@@ -1000,8 +1063,9 @@ local function processor(key, env)
             local dbg_flag = sc:get_bool("llm_rerank/debug_fusion")
             _G.llm_debug_enabled = dbg_flag or false
             -- 整句引擎原生直通（2026-12-06 用户定案，与源码版同构）：整句
-            -- 模式不使用词频账本——提交不 bump、不推 tick（C 行照写、path
-            -- 归因照记；退款栈照压，无账目自然无对象）。账本只由字词模式喂。
+            -- 模式不把层1 词频用于候选排序；但 2026-12-09 用户令起，**提交
+            -- 入账恢复**——用户词频要作为 beam token 先验（贴合用户习惯）。
+            -- 归因失败（attr=nil）的整句文本仍不入账：长句条目匹配不到 token。
             local sent_mode = sc:get_bool("llm_rerank/sentence_mode") or false
             for _, w in ipairs(new_words) do
                 -- 含中文才分配码，跳过纯英文/数字/标点
@@ -1042,10 +1106,10 @@ local function processor(key, env)
                     attr = build_attribution(w, strip, live_code)
                 end
                 if attr then
-                    if not sent_mode then
-                        stats_ensure_schema()
-                        _G.user_freq_tick = (_G.user_freq_tick or 0) + 1
-                    end
+                    -- 2026-12-09 用户令：整句模式恢复入账（用户词频进 beam）。
+                    -- 一次提交推一个 tick，N 词共享（与字词模式同语义）。
+                    stats_ensure_schema()
+                    _G.user_freq_tick = (_G.user_freq_tick or 0) + 1
                     local tick_after = _G.user_freq_tick or 0
                     local cid = _G.llm_write_c
                                 and _G.llm_write_c(w, attr.full_code,
@@ -1055,9 +1119,7 @@ local function processor(key, env)
                     for _, aw in ipairs(attr.words) do
                         local before = _G.user_freq_eff
                             and _G.user_freq_eff(aw.w, aw.code) or 0
-                        if not sent_mode then
-                            stats_bump(aw.w, aw.code, tick_after)
-                        end
+                        stats_bump(aw.w, aw.code, tick_after)
                         local after = _G.user_freq_eff
                             and _G.user_freq_eff(aw.w, aw.code) or 0
                         grp[#grp + 1] = aw

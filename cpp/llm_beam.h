@@ -86,6 +86,10 @@ struct Result {
   double pfull = 0.0;                // 整句置信 p_末（调试 GUI B 行，2026-12-04）
   std::vector<WordCand> words;       // 词边界候选（share 降序、(text,start,end)
                                      // logaddexp 合并、每 span ≤4、cap 16）
+  // 满覆盖重排词池（2026-12-09 用户令）：与 words 同源（merged 后 share 降序），
+  // 但每 span ≤8、cap 64——供 filter 把「LLM beam 到的字词」在同类型层内
+  // 提权；OOV 仍只用 words 池，两池互不影响。
+  std::vector<WordCand> rank_words;
   // 免费行扩容（2026-12-05）：终态活性假设导出——词候选 token 序列为某条
   // 路径**前缀**时，score_batch 直接取 ces[k] 当 CE 分量（与 ce_target 同
   // 式：动态行 lse 折算的绝对 CE），该候选不进 decode 行计划。beam 与
@@ -129,6 +133,20 @@ class Beam {
   // 增量缓存键 cache.beam 使变宽自动冷跑（无需额外失效）。raw 钳 [1,32]；
   // config 层（schema sent_beam）钳 [4,8]。未调用时用 Init 的 env 兜底值。
   void SetBeam(int beam);
+
+  // 用户词频先验（2026-12-09 用户令）：整句模式 token 边加
+  // β·log1p(eff(word, code_slice))——让 beam 组句贴合用户习惯，不新增
+  // 推理预算。lua/filter 在账本载入/增量 bump/refund 时灌入；beam 按
+  // (词,码) 精确命中，miss 回退词级聚合（与层1 同源），eff 用 UserFreqSetNow
+  // 的 tick 做查询式衰减（τ=400）。只作用于 ≥MINLEN 字的词 token。
+  // 开关/参数：RIME_LLM_BEAM_USERFREQ（1=开）、RIME_LLM_BEAM_FREQ_BETA
+  // （2.0）、RIME_LLM_BEAM_FREQ_CAP（6.0 nats）、RIME_LLM_BEAM_FREQ_MINLEN
+  // （2 字）。空账本 = 零扰动。
+  void UserFreqClear();
+  void UserFreqPut(const std::string &word, const std::string &code,
+                   double dee, long long tick);
+  void UserFreqErase(const std::string &word, const std::string &code);
+  void UserFreqSetNow(long long tick);
 
   // code = 活动段切片；ctx = 归一化上文（不含组合区）。
   // lattice 非空且与 code 同坐标系时使用它，否则按全拼音节集自建。

@@ -5,6 +5,22 @@
 > 单路径重打分）后再按「先插件后源码」同步。研究记录见
 > `../llm-rerank-research/纠错研究-2026-12-09.md`。
 
+> **2026-12-09 整句字词重排 + 用户词频进 beam（与源码版同步）**：
+> - **满覆盖层 beam 排序**：类型分层（span / 精确-联想 / 单字整读）仍是
+>   第一优先级；同层内 LLM beam 到的字词按 `rank_words`（每 span ≤8、
+>   cap 64）名次前置，未命中保持引擎序；候选 1/2 仍置顶、OOV 恒尾。
+>   A/B `RIME_LLM_SENT_WORDRANK=0`。
+> - **用户词频进 beam**：`llm.beam_uf_clear/put/erase/now` 把账本增量镜像
+>   进 C++ beam，词级 token 边加 `β·log1p(eff(word,code))`（仅多字词、
+>   单 token cap 6、β=2.0；空账本零扰动）。`_G.llm_beam_uf_ensure` 在 beam
+>   前确保账本已载入、镜像代次对齐（整句模式不跑层1 查询，账本需显式 ensure）。
+> - **整句提交恢复入账**（bump/tick；归因失败不整句入账）：只写账本，
+>   层1 查询/CE/融合仍关，不会重现 fen/fei/fan 洪水。
+> - 参数：`RIME_LLM_BEAM_USERFREQ`（1=开）/`_FREQ_BETA`（2.0）/
+>   `_FREQ_CAP`（6）/`_FREQ_MINLEN`（2）。
+> - 验证：smoke_beam_filter 20/20（E1/E2 改为 beam 词前置）、新增
+>   smoke_beam_uf（空镜像基线 时间 → 注入 事件 → 清空回 时间）。
+
 > **2026-12-06 整句引擎原生直通（与源码版同步）**：
 > - **整句模式默认直通**：取消词频账本（层1 查询/整句提交入账）、CE 评分、
 >   融合分排序、span 显示序重排——LLM 仅 **beam 组句（候选 1）+ 自信前缀
@@ -15,8 +31,8 @@
 >   `S|engine_order`。
 > - **回退开关**：`RIME_LLM_SENT_FUSION=1`（env）或 `_G.llm_sent_fusion=true`
 >   → 旧融合管线（层1 词频 + CE + 融合序 + span 显示序）照常可用。
-> - **账本只由字词模式喂**：整句模式提交不 bump、不推 tick（C 行 path 归因
->   照写；源码版同门）。
+> - **账本**：2026-12-06 起整句模式不再查询层1/CE/融合；2026-12-09 起整句
+>   提交**恢复 bump/tick**（用户词频作为 beam token 先验），查询路径仍关。
 > - 验证：smoke_beam_filter 20/20（直通序 = 引擎序、beam 置顶/同台追加、
 >   W ok+nofreq、FUSION 回退可用）+ smoke_beam / smoke_lua_filter /
 >   smoke_sentence_mode / smoke_async / smoke_ce_bias / smoke_pair_key /

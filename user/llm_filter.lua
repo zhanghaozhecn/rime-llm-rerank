@@ -2864,6 +2864,15 @@ return function(translation, env)
                 cand_txts[#cand_txts + 1] = cc.text
             end
         end
+        -- 用户词频 token 先验（2026-12-09）：确保账本已载入且 C++ 镜像对应当前
+        -- 代次（整句模式不跑层1 查询，账本原先只在 commit 时懒加载）；空账本/
+        -- 模型未就绪时 C++ 侧零改动。随后推进查询式衰减时钟。
+        if _G.llm_beam_uf_ensure then
+            pcall(_G.llm_beam_uf_ensure)
+        end
+        if llm.beam_uf_now then
+            pcall(llm.beam_uf_now, _G.user_freq_tick or 0)
+        end
         local okb, br = pcall(llm.beam_sentences, code, context, cand_txts,
                               { beam = cfg.sent_beam or 6 })
         if okb and type(br) == "table" and br.sentences and br.sentences[1]
@@ -2873,7 +2882,8 @@ return function(translation, env)
             -- 调试数据源（2026-12-07，直通分支 L/B 行用）：与源码版 B 行同构
             beam_dbg = { text = top.text or "", pfull = br.pfull,
                          fc = br.full_confident,
-                         prefix = br.prefix, pend = br.prefix_end }
+                         prefix = br.prefix, pend = br.prefix_end,
+                         rank_words = br.rank_words }
             local function mk(end_off, text, words)
                 if type(text) ~= "string" or text == "" or end_off <= 0
                         or end_off > #code then return nil end
@@ -3178,6 +3188,76 @@ return function(translation, env)
             if not u[c.text] then
                 u[c.text] = true
                 out[#out + 1] = c
+            end
+        end
+        -- 满覆盖层 beam 排序（2026-12-09 用户令）：**类型分层仍是第一优先级**
+        -- ——满覆盖精确 > 联想/补全，单字整读 > 前缀简拼；同层内 LLM beam 到
+        -- 的字词按 share 名次在前，没 beam 到的保持引擎原序。只重排满覆盖
+        -- （start==seg_start ∧ end==seg_end）候选；其余候选与 OOV 保持原相对
+        -- 次序（OOV 恒尾）。零额外推理：只用 beam 已有的 rank_words 池。
+        -- A/B：RIME_LLM_SENT_WORDRANK=0 关（回到纯引擎序）。
+        local rw = beam_dbg and beam_dbg.rank_words
+        local wrank_on = os.getenv("RIME_LLM_SENT_WORDRANK") ~= "0"
+        if wrank_on and rw and #rw > 0 then
+            local rank = {}
+            for i, w in ipairs(rw) do
+                rank[w.text .. "\t" .. w.start .. "\t" .. w["end"]] = i
+            end
+            local pinned, full, rest, oov = {}, {}, {}, {}
+            for _, c in ipairs(out) do
+                if beam_texts and beam_texts[c.text] then
+                    pinned[#pinned + 1] = c
+                elseif c.type == "llm_oov" then
+                    oov[#oov + 1] = c
+                else
+                    local s, e2 = cand_span(c)
+                    if s == seg_start and e2 == seg_end
+                            and not cand_is_sentence(c) then
+                        full[#full + 1] = c
+                    else
+                        rest[#rest + 1] = c
+                    end
+                end
+            end
+            if #full > 0 then
+                local syl = syll_chars_table()
+                local items = {}
+                for i, c in ipairs(full) do
+                    local s, e2 = cand_span(c)
+                    local r = rank[c.text .. "\t" .. (s - seg_start)
+                                 .. "\t" .. (e2 - seg_start)]
+                    local tier = 0
+                    local nch = (utf8 and utf8.len and utf8.len(c.text)
+                                 or #c.text)
+                    if syl and nch == 1 then
+                        local s0, e0 = s - seg_start, e2 - seg_start
+                        if s0 >= 0 and e0 > s0 and e0 <= #code then
+                            local _, key = syll_judge(syl, c.text,
+                                                      code:sub(s0 + 1, e0))
+                            if not key then tier = 1 end
+                        end
+                    end
+                    items[#items + 1] = {
+                        i = i, c = c,
+                        comp = cand_is_completion(c) and 1 or 0,
+                        tier = tier,
+                        hit = r and 1 or 0,
+                        rank = r or 0,
+                    }
+                end
+                table.sort(items, function(a, b)
+                    if a.comp ~= b.comp then return a.comp < b.comp end
+                    if a.tier ~= b.tier then return a.tier < b.tier end
+                    if a.hit ~= b.hit then return a.hit > b.hit end
+                    if a.rank ~= b.rank then return a.rank < b.rank end
+                    return a.i < b.i
+                end)
+                local ord = {}
+                for _, x in ipairs(pinned) do ord[#ord + 1] = x end
+                for _, x in ipairs(items) do ord[#ord + 1] = x.c end
+                for _, x in ipairs(rest) do ord[#ord + 1] = x end
+                for _, x in ipairs(oov) do ord[#ord + 1] = x end
+                out = ord
             end
         end
         -- 常开语料 W ok：window/final = 透传序前 20；flags=nofreq（研究侧

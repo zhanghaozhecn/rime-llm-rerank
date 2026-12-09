@@ -3545,6 +3545,36 @@ int lua_ngram_sentences_cached(lua_State *L) {
   return ngram_push_sentences(L, out);
 }
 
+// 用户词频 token 先验（2026-12-09 用户令）：Lua 账本增量同步到 beam。
+// 账本载入 → clear + 全量 put；bump/refund → 单条 put/erase；每键
+// beam_uf_now(全局 tick) 让 eff 按查询式衰减（τ=400，与层1 同源）。
+static int lua_beam_uf_clear(lua_State *L) {
+  rime_llm_beam::Beam::Instance().UserFreqClear();
+  return 0;
+}
+
+static int lua_beam_uf_put(lua_State *L) {
+  const char *w = luaL_checkstring(L, 1);
+  const char *c = luaL_optstring(L, 2, "");
+  const double dee = (double)luaL_checknumber(L, 3);
+  const long long tick = (long long)luaL_checkinteger(L, 4);
+  rime_llm_beam::Beam::Instance().UserFreqPut(w, c, dee, tick);
+  return 0;
+}
+
+static int lua_beam_uf_erase(lua_State *L) {
+  const char *w = luaL_checkstring(L, 1);
+  const char *c = luaL_optstring(L, 2, "");
+  rime_llm_beam::Beam::Instance().UserFreqErase(w, c);
+  return 0;
+}
+
+static int lua_beam_uf_now(lua_State *L) {
+  rime_llm_beam::Beam::Instance().UserFreqSetNow(
+      (long long)luaL_checkinteger(L, 1));
+  return 0;
+}
+
 // llm.beam_sentences(code, ctx) → 表 或 nil（2026-12-03 统一整句模式；
 // 2026-12-04 Step B 前缀交接 + OOV 词边界候选）
 //   候选 1 = beam 首选满句；候选 2 由 Lua 侧决定（全自信时第二句 / 不全
@@ -3739,6 +3769,27 @@ int lua_beam_sentences(lua_State *L) {
     lua_rawseti(L, -2, (lua_Integer)i + 1);
   }
   lua_setfield(L, -2, "words");
+  // 满覆盖重排词池（2026-12-09）：share 降序、每 span ≤8、cap 64；Lua 侧
+  // 用它把「beam 到的字词」在同类型层内提权（OOV 注入仍只用 words）。
+  lua_newtable(L);
+  for (size_t i = 0; i < r.rank_words.size(); i++) {
+    const rime_llm_beam::WordCand &w = r.rank_words[i];
+    lua_newtable(L);
+    lua_pushstring(L, w.text.c_str());
+    lua_setfield(L, -2, "text");
+    lua_pushinteger(L, (lua_Integer)w.start);
+    lua_setfield(L, -2, "start");
+    lua_pushinteger(L, (lua_Integer)w.end);
+    lua_setfield(L, -2, "end");
+    lua_pushnumber(L, (lua_Number)w.share);
+    lua_setfield(L, -2, "share");
+    lua_pushnumber(L, (lua_Number)w.alpha);
+    lua_setfield(L, -2, "alpha");
+    lua_pushinteger(L, (lua_Integer)w.pieces);
+    lua_setfield(L, -2, "pieces");
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_setfield(L, -2, "rank_words");
   return 1;
 }
 
@@ -3964,6 +4015,15 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     // 统一整句 LLM beam（2026-12-03）：候选 1/2 直接出句
     lua_pushcfunction(L, lua_beam_sentences);
     lua_setfield(L, -2, "beam_sentences");
+    // 用户词频 token 先验（2026-12-09）：账本增量镜像
+    lua_pushcfunction(L, lua_beam_uf_clear);
+    lua_setfield(L, -2, "beam_uf_clear");
+    lua_pushcfunction(L, lua_beam_uf_put);
+    lua_setfield(L, -2, "beam_uf_put");
+    lua_pushcfunction(L, lua_beam_uf_erase);
+    lua_setfield(L, -2, "beam_uf_erase");
+    lua_pushcfunction(L, lua_beam_uf_now);
+    lua_setfield(L, -2, "beam_uf_now");
 
     // 方案词典自动读音推导（2026-12-04）：带调/方言/形码首键自动换表
     lua_pushcfunction(L, lua_dict_lex);

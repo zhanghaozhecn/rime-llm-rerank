@@ -153,13 +153,14 @@ run({ mkc("今天", 0, 7), mkc("天气", 7, 13) },
 check("C1 有上文候选择 1 仍为 beam 句", OUT[1] and OUT[1].text == "今天天气",
       OUT[1] and OUT[1].text)
 
--- E：短码存在满覆盖词（非引擎组句）→ 直通 + 短码同台（2026-12-06 用户定案）：
--- LLM 句不置顶——引擎序保持，beam 文本与引擎候选去重（同文本保持引擎位），
--- 引擎没有的 beam 词追加在引擎候选之后；无层1 词频/CE/融合/span 重排，
--- W 行 flags=nofreq。
+-- E：短码存在满覆盖词 → 直通 + **满覆盖层 beam 排序**（2026-12-09 用户令）：
+-- 类型分层仍是第一优先级（满覆盖精确 > 联想/补全、单字整读 > 前缀简拼）；
+-- 同层内 LLM beam 到的字词按 share 名次前置，未命中保持引擎序；OOV 恒尾。
+-- 本用例 beam 首选 = 税务（引擎池没有）→ 前置，引擎序 水务/水雾 随后。
 run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
-check("E1 直通短码同台：引擎序保持（水务,水雾 在前）",
-      OUT[1] and OUT[1].text == "水务" and OUT[2] and OUT[2].text == "水雾",
+check("E1 满覆盖层 beam 命中前置（税务,水务,水雾）",
+      OUT[1] and OUT[1].text == "税务" and OUT[2] and OUT[2].text == "水务"
+        and OUT[3] and OUT[3].text == "水雾",
       table.concat((function() local t = {}
         for _, c in ipairs(OUT) do t[#t + 1] = c.text end
         return t end)(), ","))
@@ -167,9 +168,9 @@ local ngrp3 = 0
 for _, c in ipairs(OUT) do
   if c.type == "ngram_group" then ngrp3 = ngrp3 + 1 end
 end
-check("E2 引擎没有的 beam 词追加在引擎候选之后",
-      #OUT >= 3 and OUT[3].type == "ngram_group",
-      OUT[3] and (OUT[3].text .. "/" .. OUT[3].type))
+check("E2 beam 词（ngram_group）在满覆盖层首位",
+      OUT[1] and OUT[1].type == "ngram_group",
+      OUT[1] and (OUT[1].text .. "/" .. OUT[1].type))
 check("E3 此时不出自信前缀（ngram_group 恒 1 条）", ngrp3 == 1,
       "ngroup=" .. ngrp3)
 local wr = WROWS[#WROWS]

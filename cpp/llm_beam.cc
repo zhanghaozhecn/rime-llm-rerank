@@ -259,6 +259,13 @@ int env_int(const char *name, int def, int lo, int hi) {
   return v < lo || v > hi ? def : v;
 }
 
+float env_float(const char *name, float def, float lo, float hi) {
+  const char *e = getenv(name);
+  if (!e || !*e) return def;
+  float v = (float)atof(e);
+  return v < lo || v > hi ? def : v;
+}
+
 }  // namespace
 
 struct Beam::Impl {
@@ -283,6 +290,65 @@ struct Beam::Impl {
   int ctx_size = 4096;  // 已废弃（Step A 后 n_ctx 归 filter 的共享 context）
   int sent_words = 16;  // 词边界 emit 上限（RIME_LLM_SENT_WORDS，0=关）
   int oov_pieces = 2;   // 多 piece 拼词最大 piece 数（RIME_LLM_OOV_PIECES）
+  // ── 用户词频 token 先验（2026-12-09 用户令）──
+  // 账本镜像（词 → [(码, dee, tick)]）；eff = dee·exp((tick−now)/400) 查询式
+  // 衰减（与层1 同源）。增量 put/erase 由 lua/filter 在载入/bump/refund 时调。
+  struct UserFreqRec {
+    double dee = 0;
+    long long tick = 0;
+  };
+  bool uf_on = true;
+  float uf_beta = 2.0f;
+  float uf_cap = 6.0f;
+  int uf_minlen = 2;
+  long long uf_now = 0;
+  // 镜像读写锁：lua 侧同线程，但与 filter 共 DLL/模块时仍统一加锁（读侧
+  // 每次 token 边一次，uncontended ~20ns）。
+  mutable std::mutex uf_mu;
+  std::unordered_map<std::string,
+                     std::vector<std::pair<std::string, UserFreqRec>>>
+      uf;
+
+  static int char_len(const std::string &t) {
+    int n = 0;
+    for (unsigned char ch : t)
+      if ((ch & 0xc0) != 0x80) n++;
+    return n;
+  }
+
+  // 两级查询（与 llm_filter user_freq_eff 同口径）：精确 (词,码) 命中取
+  // 该条目；miss 回退词级聚合 Σ 各码形（同词 entry 很少，直接遍历）。
+  double uf_eff(const std::string &w, const std::string &code, int st,
+                int en) const {
+    if (!uf_on) return 0.0;
+    std::lock_guard<std::mutex> lk(uf_mu);
+    if (uf.empty()) return 0.0;
+    auto it = uf.find(w);
+    if (it == uf.end()) return 0.0;
+    const int len = en - st;
+    double agg = 0.0, exact = -1.0;
+    for (const auto &ce : it->second) {
+      const double eff =
+          ce.second.dee *
+          std::exp((double)(ce.second.tick - uf_now) / 400.0);
+      agg += eff;
+      if ((int)ce.first.size() == len &&
+          code.compare((size_t)st, (size_t)len, ce.first) == 0)
+        exact = eff;
+    }
+    return exact >= 0.0 ? exact : agg;
+  }
+
+  // token 边加项：β·log1p(eff)，单 token cap；只给 ≥uf_minlen 字的词。
+  float uf_bonus(const std::string &w, const std::string &code, int st,
+                 int en) const {
+    if (!uf_on || char_len(w) < uf_minlen) return 0.0f;
+    const double e = uf_eff(w, code, st, en);
+    if (e <= 0.0) return 0.0f;
+    double b = (double)uf_beta * std::log1p(e);
+    if (b > (double)uf_cap) b = (double)uf_cap;
+    return (float)b;
+  }
   llama_context *ctx = nullptr;  // 外部共享 context（filter 持有，非本侧所有）
   std::mutex *ctx_mu = nullptr;  // 推理全局锁 = filter 的 g_mutex
   std::vector<int> free_seqs;
@@ -508,6 +574,12 @@ bool Beam::Init(llama_model *model, const llama_vocab *vocab, int n_threads,
   s.n_threads = n_threads > 0 ? n_threads : 4;
   s.beam = env_int("RIME_LLM_SENT_BEAM", 8, 1, 32);
   s.sent_words = env_int("RIME_LLM_SENT_WORDS", 16, 0, 64);
+  // 用户词频进 beam（2026-12-09 用户令）：默认开；β/cap/minlen 可调，
+  // 空账本零扰动。
+  s.uf_on = env_int("RIME_LLM_BEAM_USERFREQ", 1, 0, 1) != 0;
+  s.uf_beta = env_float("RIME_LLM_BEAM_FREQ_BETA", 2.0f, 0.0f, 100.0f);
+  s.uf_cap = env_float("RIME_LLM_BEAM_FREQ_CAP", 6.0f, 0.0f, 100.0f);
+  s.uf_minlen = env_int("RIME_LLM_BEAM_FREQ_MINLEN", 2, 1, 8);
   // 多 piece 词（2026-12-04 晚，用户定案：2-piece 为主，3/4 实测定）：
   // 扩展循环沿假设回看拼词的最大 piece 数（1 = 仅单 piece，旧行为）。
   s.oov_pieces = env_int("RIME_LLM_OOV_PIECES", 2, 1, 4);
@@ -640,6 +712,51 @@ void Beam::SetBeam(int beam) {
   if (!s.ctx_mu) return;
   std::lock_guard<std::mutex> lk(*s.ctx_mu);
   s.beam = beam;
+}
+
+// 用户词频 token 先验（2026-12-09 用户令）：增量账本镜像。
+// 调用方与 beam Run 同一会话线程（lua processor/filter；源码 OnCommit/
+// filter），与既有层1 账本读取的单线程假设一致；不持 ctx 锁（Run 会长时间
+// 持锁，put 在 commit 后/载入时发生，锁会互等）。
+void Beam::UserFreqClear() {
+  if (!impl_) return;
+  std::lock_guard<std::mutex> lk(impl_->uf_mu);
+  impl_->uf.clear();
+}
+
+void Beam::UserFreqPut(const std::string &word, const std::string &code,
+                       double dee, long long tick) {
+  if (!impl_ || word.empty() || dee <= 0.0) return;
+  std::lock_guard<std::mutex> lk(impl_->uf_mu);
+  auto &v = impl_->uf[word];
+  for (auto &e : v) {
+    if (e.first == code) {
+      e.second = Impl::UserFreqRec{dee, tick};
+      return;
+    }
+  }
+  v.emplace_back(code, Impl::UserFreqRec{dee, tick});
+}
+
+void Beam::UserFreqErase(const std::string &word, const std::string &code) {
+  if (!impl_) return;
+  std::lock_guard<std::mutex> lk(impl_->uf_mu);
+  auto it = impl_->uf.find(word);
+  if (it == impl_->uf.end()) return;
+  auto &v = it->second;
+  for (auto e = v.begin(); e != v.end(); ++e) {
+    if (e->first == code) {
+      v.erase(e);
+      break;
+    }
+  }
+  if (v.empty()) impl_->uf.erase(it);
+}
+
+void Beam::UserFreqSetNow(long long tick) {
+  if (!impl_) return;
+  std::lock_guard<std::mutex> lk(impl_->uf_mu);
+  impl_->uf_now = tick;
 }
 
 void Beam::SnapshotForLex(
@@ -966,6 +1083,15 @@ bool Beam::RunLocked(const std::string &code,
       }
     }
     edges[(size_t)st].reserve(best.size());
+    // 用户词频 token 先验（2026-12-09）：同一 (tid,end) 只加一次（dedupe 后
+    // 的 best 上），与音节路径无关；空账本/单字词/eff=0 → 零改动。
+    if (s.uf_on && !s.uf.empty()) {
+      for (auto &kv : best) {
+        const uint32_t tid = (uint32_t)(kv.first >> 32);
+        const int en = (int)(uint32_t)(kv.first & 0xffffffffu);
+        kv.second += s.uf_bonus(s.tok_text[(size_t)tid], code, st, en);
+      }
+    }
     for (const auto &kv : best)
       edges[(size_t)st].push_back({(uint32_t)(kv.first >> 32),
                                    (int)(uint32_t)(kv.first & 0xffffffffu),
@@ -1663,6 +1789,25 @@ bool Beam::RunLocked(const std::string &code,
           if (sc->second >= 4) continue;
           sc->second++;
           out->words.push_back(w);
+        }
+        // 满覆盖重排词池（2026-12-09）：同一 merged（share 降序），每 span
+        // ≤8、cap 64——filter 用来给「LLM beam 到的字词」在同类型层内提权；
+        // OOV 池 words 仍按原 cap，互不影响。
+        out->rank_words.clear();
+        {
+          std::unordered_map<std::string, int> rspan;
+          for (const auto &w : merged) {
+            if ((int)out->rank_words.size() >= 64) break;
+            std::string skey = std::to_string(w.start);
+            skey += "\x1f";
+            skey += std::to_string(w.end);
+            auto sc = rspan.find(skey);
+            if (sc == rspan.end())
+              sc = rspan.emplace(std::move(skey), 0).first;
+            if (sc->second >= 8) continue;
+            sc->second++;
+            out->rank_words.push_back(w);
+          }
         }
       }
       out->full_confident =
