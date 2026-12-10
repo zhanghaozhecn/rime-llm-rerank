@@ -1,6 +1,16 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
-> **2026-12-10 整句层内排序 + OOV 收窄（与源码版同步）**：
+> **2026-12-10 LTR 62 维模型 + 加宽参数化（与源码版同步）**：
+> - `cpp/ltr_model.h` 换成 62 维模型（base36 + CE 分量 8 + 句子前缀质量族 16
+>   + beam share 2；同终点 CE 分布 9 维按消融剔除），71 树；
+>   `user/llm_filter.lua` 的 LTR 特征构造同步扩到 62 维（CE 分量走
+>   `llm.get_ce3`，句子族用 `beam_dbg.sent_texts + sp`，share 用
+>   `rank_words.share`）；`smoke_ltr` 改为新模型逐位对拍；
+>   `smoke_beam_filter` 27/27。
+> - 早段加宽参数化并默认 pos≤4（`RIME_LLM_BEAM_WIDEN_POS/SPREAD/MULT/
+>   MARGIN`、`NOWIDEN`），与源码版同批。
+>
+> **上一版 2026-12-10 整句层内排序 + OOV 收窄（与源码版同步）**：
 > - **层内重排扩到全窗口**：收集窗口内全部候选按 span 降序 → 精确在联想前
 >   → 单字整读层 → beam 命中名次排序，层间顺序不变（12-09 只重排满覆盖）。
 > - **OOV 生成收窄 + 不再恒尾**：C++ beam 的 OOV 池只收**完整全拼**词
