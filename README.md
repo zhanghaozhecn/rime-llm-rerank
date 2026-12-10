@@ -1,6 +1,11 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
-> **2026-12-10 LTR 62 维模型 + 加宽参数化（与源码版同步）**：
+> **2026-12-10 llama.cpp 升级（与源码版同步）**：依赖镜像升到 `758aae5ae`
+> （2026-12-10，1.1.1-dev / ggml 1.2.0）；`rime_llm.dll` 与 `bin/bench_threads.exe`
+> 重链新库（CE_LSE 图内算子保留）。冒烟 `smoke_beam_filter` 27/27、
+> `smoke_ltr` 逐位、`smoke_live_passthrough` 13/13、`smoke_dict_lex` 13/13。
+>
+> **上一版 2026-12-10 LTR 62 维模型 + 加宽参数化（与源码版同步）**：
 > - `cpp/ltr_model.h` 换成 62 维模型（base36 + CE 分量 8 + 句子前缀质量族 16
 >   + beam share 2；同终点 CE 分布 9 维按消融剔除），71 树；
 >   `user/llm_filter.lua` 的 LTR 特征构造同步扩到 62 维（CE 分量走
