@@ -1478,19 +1478,36 @@ bool Beam::RunLocked(const std::string &code,
 
     // 2026-12-03 晚：early 加宽减半（原 3×→2×，cap 18/24 → 16）。
     // 完全取消加宽时 wiki176 strict 掉 5pp（154 vs 163），不可接受；2× 取折中。
+    // 2026-12-10 与源码版同步：参数全部可调；A/B（295 句）pos≤4 与 pos≤6
+    // top1 相同而每键 rows p95 60→54、max 166→100 → 默认 pos≤4。
+    //   RIME_LLM_BEAM_WIDEN_POS / _SPREAD / _MULT / _MARGIN；NOWIDEN=1 关。
+    static const bool no_widen = [] {
+      const char *e = getenv("RIME_LLM_BEAM_NOWIDEN");
+      return e && e[0] == '1';
+    }();
+    static const int widen_pos = env_int("RIME_LLM_BEAM_WIDEN_POS", 4, 0, 64);
+    static const float widen_spread = env_float("RIME_LLM_BEAM_WIDEN_SPREAD",
+                                                6.5f, 0.0f, 100.0f);
+    static const float widen_mult = env_float("RIME_LLM_BEAM_WIDEN_MULT", 2.0f,
+                                              1.0f, 3.0f);
+    static const float widen_margin = env_float("RIME_LLM_BEAM_WIDEN_MARGIN",
+                                                12.5f, 0.0f, 100.0f);
     bool early = false;
     int cap = s.beam;
-    if (pos < n && (int)active.size() > s.beam) {
+    if (!no_widen && pos < n && (int)active.size() > s.beam) {
       double spread = active[0].total() - active[(size_t)s.beam - 1].total();
-      if (pos <= 6 && spread < 6.5) {
+      if (pos <= widen_pos && spread < widen_spread) {
         early = true;
-        cap = s.beam * 2;
+        int wcap = (int)((double)s.beam * widen_mult + 0.5);
+        if (wcap < s.beam) wcap = s.beam;
+        if (wcap > s.beam * 3) wcap = s.beam * 3;
+        cap = wcap;
       }
     }
     if ((int)active.size() > cap) active.resize((size_t)cap);
     if (pos < n && active.size() > 2) {
       double best_active = active[0].total();
-      double margin = early ? 12.5 : 9.5;
+      double margin = early ? widen_margin : 9.5;
       size_t w = 0;
       for (size_t i = 0; i < active.size(); i++)
         if (active[i].total() >= best_active - margin) {
