@@ -5,13 +5,15 @@
  * Scans 4..min(8, logical-core-count) (2026-10-01 用户定案：起点 4、终点 8；
  * 1-3 线程实测不可用且 8 以上收益递减，故两端都收窄) and measures the
  * production **candidate segment** (研究库口径 `t_cand`): KV copy + parallel
- * candidate decode + CE for **k candidates, each exactly 4 tokens (CE2+CE3+CE4),
- * first tokens pairwise distinct** (prefix dedup can never merge them →
- * step2/3/4 each decode k rows = true worst case). 2026-12-03 用户定案：
- * 标准测试 = **10 个 4-token 候选**（CE1 来自 ctx 行，不计）；两个 GUI 固定
- * 传 `--cands 10`（`--cands` 仍可手工覆盖，默认 10）。
+ * candidate decode + CE for **20 candidates, each exactly 3 tokens
+ * (CE2+CE3, two sequential decode steps)**, first tokens pairwise distinct
+ * (prefix dedup can never merge them → step2/3 each decode 20 rows = true
+ * worst case). 2026-12-10 用户令：字词模式 CE 固定 20 行/步、CE2+CE3 两步
+ * （CE1 来自 ctx 根行，免费不计）；**ctx 固定 0**——上文长度不影响每行
+ * 边际与步地板（CE 走 prep 命中，ctx 只是 KV 前缀），测独立于配置的
+ * t_cand。两个 GUI 固定传 `--cands 20`（`--cands` 手工可覆盖，默认 20）。
  * ctx prefill (step1) is NOT timed — production does it in prepare() behind
- * the commit, off the per-keystroke path.
+ * the commit, off the per-keystroke path (ctx=0 → nothing to prefill).
  *
  * 2026-12-03：12L 词表（36,864 词级 piece）的 GGUF 分词器元数据是占位
  * "llama"，`llama_tokenize` 会崩（0xc0000005，这也是 GUI『实测线程数』失效
@@ -41,8 +43,8 @@
  * usage: bench_threads.exe [model_path] [--out FILE] [--trials N] [--cands K]
  *                          [--no-wait]
  *   model_path default: d:/gguf_models/mnn-pocket-0.3b-base/MNN-Pocket-0.3B-Base-Q8_0.gguf
- *   --cands K    candidate count for the timed segment (default 10; the GUIs
- *                pass 10 fixed = 标准测试；手工可覆盖，clamp 1..32).
+ *   --cands K    candidate count for the timed segment (default 20; the GUIs
+ *                pass 20 fixed = 生产字词 20 行/步；手工可覆盖，clamp 1..20).
  *   --out FILE   result/progress file (default: next to the exe; %TEMP% if
  *                that directory is not writable, e.g. under Program Files).
  *                Flushed per line → the settings GUIs poll it as progress.
@@ -87,9 +89,8 @@ static void out(const char *fmt, ...) {
 }
 
 static const char *kDefaultModel = "d:/gguf_models/mnn-pocket-0.3b-base/MNN-Pocket-0.3B-Base-Q8_0.gguf";
-static const int kCtxTokens = 20;   // production max_tokens default (ctx20)
-static const int kNCands = 10;      // 标准测试：10 个 4-token 候选（2026-12-03）
-static const int kMaxCands = 32;    // sanity cap for --cands
+static const int kNCands = 20;      // 生产字词口径：20 行/步（2026-12-10 用户令）
+static const int kMaxCands = 20;    // sanity cap for --cands（同生产上限）
 static const int kNTrials = 99;     // CLI default; median + mid-50% reported
 static const int kMinThr = 4;       // scan start (2026-10-01 用户定案)
 static const int kMaxThr = 8;       // 密扫段终点（步进 1；2026-10-01 定案）
@@ -171,10 +172,12 @@ static std::vector<llama_token> tokenize(const char *text) {
 }
 
 // Candidate workload = worst case for the candidate segment (`t_cand`):
-// k sequences of exactly 4 tokens (CE2+CE3+CE4) with pairwise-distinct first
-// tokens, so the production prefix dedup can never merge two of them — steps
-// 2/3/4 each decode k rows. Token ids come straight from the vocab (normal,
-// non-special pieces): only the timed shape matters, not the literal words.
+// k sequences of exactly 3 tokens (CE2+CE3, two decode steps) with
+// pairwise-distinct first tokens, so the production prefix dedup can never
+// merge two of them — steps 2/3 each decode k rows. Token ids come straight
+// from the vocab (normal, non-special pieces): only the timed shape matters,
+// not the literal words. 2026-12-10：字词生产口径 = CE1 免费（ctx 根行）+
+// CE2/CE3 两步，候选只需 3 token。
 static std::vector<std::vector<llama_token>> build_cands(int k, int vs) {
   std::vector<llama_token> pool;
   for (llama_token id = 1; id < vs; id++) {
@@ -186,7 +189,7 @@ static std::vector<std::vector<llama_token>> build_cands(int k, int vs) {
     pool.push_back(id);
   }
   std::vector<std::vector<llama_token>> out;
-  if ((int)pool.size() < 4)
+  if ((int)pool.size() < 3)
     return out;
   // Spread the heads across the vocab: distinct positions → distinct ids.
   size_t stride = std::max<size_t>(1, pool.size() / (size_t)k);
@@ -196,8 +199,7 @@ static std::vector<std::vector<llama_token>> build_cands(int k, int vs) {
       break;
     out.push_back({pool[base],
                    pool[(base + stride / 4 + 1) % pool.size()],
-                   pool[(base + 2 * stride / 4 + 2) % pool.size()],
-                   pool[(base + 3 * stride / 4 + 3) % pool.size()]});
+                   pool[(base + 2 * stride / 4 + 2) % pool.size()]});
   }
   return out;
 }
@@ -213,27 +215,14 @@ static double cross_entropy(float *logits, int vs, int target_id) {
   return -((double)(logits[target_id] - m) - log(se));
 }
 
-// S1: ctx decode (pre-computed by prepare() in production; NOT timed)
-static void ctx_decode_once(llama_context *ctx,
-                            const std::vector<llama_token> &ctx_ids) {
-  int ctx_len = (int)ctx_ids.size();
-  llama_memory_clear(llama_get_memory(ctx), false);
-  llama_batch b1 = llama_batch_init(ctx_len, 0, 1);
-  for (int j = 0; j < ctx_len; j++) {
-    b1.token[j] = ctx_ids[j];
-    b1.pos[j] = j;
-    b1.n_seq_id[j] = 1;
-    b1.seq_id[j][0] = 0;
-  }
-  b1.logits[ctx_len - 1] = 1;
-  b1.n_tokens = ctx_len;
-  if (llama_decode(ctx, b1) != 0)
-    llama_memory_clear(llama_get_memory(ctx), false);  // retry-safe no-op
-  llama_batch_free(b1);
-}
+// S1 (ctx decode) removed 2026-12-10: production ctx length does not affect
+// per-row marginal or step floor (CE2/3 always run on prep-hit KV; ctx is
+// only a KV prefix) → workload uses ctx = 0, so there is no prefill to
+// recompute between trials either.
 
-// S2+S3+S4: KV copy + parallel candidate decode + CE.
-// This is the real per-keystroke latency (S1 is absorbed by prepare).
+// S2+S3: KV copy + parallel candidate decode + CE (two steps, CE2+CE3).
+// This is the real per-keystroke latency (ctx prefill is absorbed by prepare;
+// ctx=0 → no prefill at all).
 static void cand_score_once(llama_context *ctx,
                             const std::vector<std::vector<llama_token>> &cands,
                             int ctx_len, int vs) {
@@ -281,31 +270,6 @@ static void cand_score_once(llama_context *ctx,
       }
     }
     llama_batch_free(b3);
-  }
-  // S4: continue decoding token[2] → CE at token[3]（CE1-4 的第 4 分量）
-  std::vector<int> idx4;
-  for (int s = 0; s < n; s++)
-    if ((int)cands[s].size() >= 4)
-      idx4.push_back(s);
-  if (!idx4.empty()) {
-    llama_batch b4 = llama_batch_init((int)idx4.size(), 0, (int)idx4.size());
-    for (size_t k = 0; k < idx4.size(); k++) {
-      int s = idx4[k];
-      b4.token[k] = cands[s][2];
-      b4.pos[k] = ctx_len + 2;
-      b4.n_seq_id[k] = 1;
-      b4.seq_id[k][0] = s + 1;
-      b4.logits[k] = 1;
-    }
-    b4.n_tokens = (int)idx4.size();
-    if (llama_decode(ctx, b4) == 0) {
-      for (size_t k = 0; k < idx4.size(); k++) {
-        float *l = llama_get_logits_ith(ctx, (int)k);
-        if (l)
-          cross_entropy(l, vs, cands[idx4[k]][3]);
-      }
-    }
-    llama_batch_free(b4);
   }
 }
 
@@ -506,14 +470,11 @@ int main(int argc, char **argv) {
   g_tok_greedy = (vs == 36864);
   if (g_tok_greedy) build_greedy_pieces(vs);
 
-  // fixed workload = production candidate segment (`t_cand`): 20-token
-  // context (prefill NOT timed) + ncands 4-token candidates whose first tokens
-  // are pairwise distinct (prefix dedup off = worst case).
-  const char *ctx_text =
-      "我们明天早上八点在公司门口集合然后一起去图书馆借几本关于计算机系统的书顺便买点水果回来";
-  std::vector<llama_token> ctx_ids = tokenize(ctx_text);
-  if ((int)ctx_ids.size() > kCtxTokens)
-    ctx_ids.erase(ctx_ids.begin(), ctx_ids.end() - kCtxTokens);
+  // fixed workload = production word-mode candidate segment (`t_cand`):
+  // ctx = 0 (2026-12-10 用户令；上文不影响每行边际/步地板) + ncands 3-token
+  // candidates whose first tokens are pairwise distinct (prefix dedup off =
+  // worst case; CE1 free from the ctx root row, CE2/CE3 = 2 decode steps).
+  const int ctx_len = 0;
   std::vector<std::vector<llama_token>> cands = build_cands(ncands, vs);
   if ((int)cands.size() < ncands) {
     fprintf(stderr, "ERROR: vocab yielded only %d usable tokens - cannot "
@@ -525,9 +486,9 @@ int main(int argc, char **argv) {
     wait_exit(no_wait);
     return 1;
   }
-  out("workload: t_cand = %d candidates x 4 tokens (distinct first tokens), "
-      "ctx_tok=%d (prefill not timed)\n", (int)cands.size(),
-      (int)ctx_ids.size());
+  out("workload: t_cand = %d candidates x 3 tokens (CE2+CE3, distinct first "
+      "tokens), ctx_tok=%d (no prefill timed)\n", (int)cands.size(),
+      ctx_len);
 
   LARGE_INTEGER freq;
   QueryPerformanceFrequency(&freq);
@@ -554,21 +515,18 @@ int main(int argc, char **argv) {
       out("  thr=%2d: ctx create FAILED\n", thr);
       continue;
     }
-    // warmup (graph build, memory alloc, etc.); ctx decode is the
-    // pre-computed part (prepare), so each trial re-runs it OUTSIDE the
-    // timed window and only S2+S3 (the real per-keystroke cost) is timed.
-    ctx_decode_once(ctx, ctx_ids);
-    cand_score_once(ctx, cands, (int)ctx_ids.size(), vs);
-    cand_score_once(ctx, cands, (int)ctx_ids.size(), vs);
+    // warmup (graph build, memory alloc, etc.); ctx=0 → each trial starts
+    // from an empty KV (clear is metadata-only, kept OUTSIDE the timed window).
+    cand_score_once(ctx, cands, ctx_len, vs);
+    cand_score_once(ctx, cands, ctx_len, vs);
 
     // interleaved repeated trials; median + mid-50% (25-75th percentile)
     // range are robust to background noise even when the system looks idle
     // (pause between trials to break cache-warmth effects)
     std::vector<double> samples;
-    int ctx_len = (int)ctx_ids.size();
     for (int t = 0; t < trials; t++) {
       LARGE_INTEGER t0, t1;
-      ctx_decode_once(ctx, ctx_ids);  // S1: not timed (prepare absorbs it)
+      llama_memory_clear(llama_get_memory(ctx), false);  // reset KV (not timed)
       QueryPerformanceCounter(&t0);
       cand_score_once(ctx, cands, ctx_len, vs);  // S2+S3: timed
       QueryPerformanceCounter(&t1);
@@ -638,8 +596,8 @@ int main(int argc, char **argv) {
   out("\n== summary ==\n");
   out("NOTE: run while the system is idle - heavy background load (builds,\n");
   out("      downloads, games) flattens the curve.\n");
-  out("metric: t_cand = 候选段（step2+step3+step4，%d 个 4-token 候选，"
-      "首 token 互异；预填充不计）。\n", ncands);
+  out("metric: t_cand = 候选段（step2+step3，%d 个 3-token 候选，"
+      "首 token 互异；预填充不计，ctx 固定 0）。\n", ncands);
   out("推荐 CPU 线程数 = %d（t_cand %.1f ms；最优 %.1f ms @ %d 线程，"
       "取最优 × %.2f 以内最快的线程数，且不超过物理核 %d）。\n",
       rec, rec_ms, best_ms, best_thr, kRecThreshold, phys);

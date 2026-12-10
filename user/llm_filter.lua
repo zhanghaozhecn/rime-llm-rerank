@@ -283,13 +283,13 @@ local cfg = {
     -- min_code_len / max_code_len 已废弃（用户配置面移除，2026-09-30）：
     -- 等价写法 = code_pattern '.{4}'
     max_tokens       = 20,  -- 截取的上文 token 数（2026-11-19 随生产模型切 Qwen3-0.6B base 定案，旧 10 为 0.5B 时代值）
-    -- 2026-12-03：CE 口径改「层1 序前 N 个候选算完整 CE1-4 + 尾长项」；
+    -- 2026-12-03：CE 口径改「层1 序前 N 个候选算完整 CE1-3 + 尾长项」；
     -- 2026-12-07 用户令字词回归 CE1-3（尾锚 3，与整句同式），再补上所有
     -- CE 免费候选（1 token 或所需前缀行已算）。旧键
     -- ce_budget / max_candidates 只兼容读取、不再映射语义。
-    -- ce_cands 默认随模式（2026-12-05 用户定案：整句 6 / 字词 10，缺键
-    -- 时按模式取默认，显式配置照用，内部硬上限 16）→ 此处不写死。
-    ce_cands         = nil,
+    -- 2026-12-10 用户令：字词固定 20 行/步（CE2+CE3 两步，CE1 免费），
+    -- ce_cands 退出配置面；方案残留旧行读取端忽略。
+    ce_cands         = 20,
     cpu_cores        = nil,  -- nil = 不设置，走 C++ 默认（固定 4，bench_threads 实测后可配）
     debug_fusion     = false, -- true = 逐候选融合明细写 rime_llm_debug.txt (诊断用)
     xingma           = false, -- 形码方案（2026-12-08）：关词典繁→简归一化（码由
@@ -544,7 +544,7 @@ function _G.llm_write_h(schema, model)
     local line = table.concat({
         "H", id, rec_stamp(), "plugin", rec_esc(schema or "unknown"),
         rec_esc(rec_base(model)), rec_esc(cfg.code_pattern or ""),
-        tostring(cfg.ce_cands or (cfg.sentence_mode and 6 or 10)),
+        tostring(cfg.ce_cands or 20),
         tostring(cfg.max_tokens or 10),
         cfg.sentence_mode and "1" or "0", "14.00", "400"
     }, "\t")
@@ -927,11 +927,11 @@ local function init_config(env)
     -- 保存时由安装器剥除）
     local v = sc:get_int("llm_rerank/max_tokens")
     if v then cfg.max_tokens = v end
-    -- 2026-12-03：评分候选数（默认 10，硬上限 16）；旧键 ce_budget /
-    -- max_candidates 只兼容读取、不再映射语义。
+    -- 2026-12-10 用户令：评分候选数固定 20 行/步并退出配置面（旧键
+    -- ce_cands 只读忽略；ce_budget / max_candidates 同旧语义废弃）。
     v = sc:get_int("llm_rerank/ce_cands")
-    if v and v > 0 then
-        cfg.ce_cands = (v > 16) and 16 or v
+    if v ~= nil then
+        -- 旧键不生效（字词恒 20 行/步）
     end
     -- 组句束宽（2026-12-07 sent_beam 配置项，用户定案）：整句模式 beam
     -- 宽度，钳 [4,8]，缺键回落 env RIME_LLM_SENT_BEAM → 6（2026-12-07
@@ -3479,17 +3479,13 @@ return function(translation, env)
         if fm_set then return fm_set[c] == true end
         return false
     end
-    -- 2026-12-03 用户定案：准入 = 层1 序前 ce_cands（默认 10，硬上限 16）
-    -- **+ 所有「CE 免费」候选**：
+    -- 2026-12-03 用户定案：准入 = 层1 序前 ce_cands **+ 所有「CE 免费」候选**：
     --   * 1 token → CE1 来自 ctx 行；
     --   * 多 token → 所需前缀行（长度 1..min(3,ntok−1)）全部落在前 N 候选
     --     已 decode 的行集合里；
     --   免费候选同样进窗参与 CE/融合/排序，不多 decode 一行。与源码版同构。
-    -- ce_cands 语义（2026-12-05 深夜用户定案）：默认随模式（整句 6 /
-    -- 字词 10，方案缺键时取默认）；显式配置照用；内部硬限制 [1,16]，
-    -- 不写死 6 或 10 在代码里（与源码版/GUI 同构）。
-    local ncands = cfg.ce_cands or (cfg.sentence_mode and 6 or 10)
-    if ncands < 1 then ncands = 1 elseif ncands > 16 then ncands = 16 end
+    -- 2026-12-10 用户令：字词固定 20 行/步（CE2+CE3 两步），退出配置面。
+    local ncands = 20
     local pool = {}
     for _, e in ipairs(layer1) do
         if not (genset and genset[e.c.text]) then

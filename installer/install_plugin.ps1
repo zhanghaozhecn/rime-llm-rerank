@@ -14,8 +14,9 @@
 #   参数读写选中方案的 llm_rerank 配置节，保存后自动重新部署（两版配置节相同）。
 # CLI：-CliAction status|install|copy-files|schema-add|schema-remove|download-model|bench
 #      -SchemaName pdsp.schema.yaml -ModelPath d:\gguf_models\xxx.gguf（可选，写入配置）
-#      bench = 线程数实测（起点 4 / 终点 8；t_cand = 10 个 4-token 候选的
-#              候选段延迟；本机不足 5 线程不实测，直接取最大线程数）
+#      bench = 线程数实测（起点 4 / 终点 8；t_cand = 20 个 3-token 候选
+#              × CE2+CE3 两步、ctx=0 的生产字词口径；本机不足 5 线程不实测，
+#              直接取最大线程数）
 # 设计（2026-08-25 定稿）：安装器只做 文件操作 + schema 加/去 LLM 组件行（幂等）。
 # 不碰注册表、不调 WeaselSetup、不做还原（切换 = 重装小狼毫 + 换原始方案配置）。
 
@@ -24,7 +25,7 @@ param(
   [string]$SchemaName = "",
   [string]$ModelPath = "",
   [int]$BenchTrials = 41,       # 线程数实测：每档计时次数（GUI/CLI 默认 41 ≈ 30 秒）
-  [int]$BenchCands = 0          # 兼容旧参数；标准测试固定 10 个 4-token 候选（2026-12-03）
+  [int]$BenchCands = 0          # 兼容旧参数；生产字词固定 20 行/步（2026-12-10）
 )
 
 $ErrorActionPreference = "Stop"
@@ -356,13 +357,11 @@ function Write-Schema([string]$path, $lines) { [IO.File]::WriteAllLines($path, $
 $PARAM_DEFAULTS = [ordered]@{
   enabled = $false
   code_pattern = '.{4}'   # 仅 4 码；4 码以上 .{4,} / 3-4 码 .{3,4} / 指定字母 [abcde]{4}
-  ce_cands = 10; cpu_cores = 4
-  # ↑ 2026-12-03：CE 口径 CE1-4 + 尾长项；准入 = 层1 前 ce_cands + 所有 CE
-  #   免费候选。max_tokens（上文 token 上限）退出配置面。
-  #   ce_cands 默认随模式（2026-12-05 用户定案：整句 6 / 字词 10，缺键时按
-  #   模式回填，显式配置照用），内部硬上限 16；免费候选不计数。
-  #   2026-12-07 直通后整句模式不再消费 ce_cands——GUI 整句档该行改显示
-  #   sent_beam（组句束宽 4-8，默认 6）；ce_cands 键保留（字词语义）。
+  cpu_cores = 4
+  # ↑ 2026-12-10 用户令：字词模式 CE 固定 20 行/步（CE2+CE3 两步，CE1 免费），
+  #   ce_cands 退出配置面（旧键读取端忽略、保存不再写出）。max_tokens（上文
+  #   token 上限）亦退出配置面。整句直通不消费 ce_cands——GUI 整句档该行只
+  #   显示 sent_beam（组句束宽 4-8，默认 6）。
   sent_beam = 6
   sentence_mode = $false; debug_fusion = $false
   # 2026-12-08：形码方案（关词典繁简转换 + 异形词表；GUI 模式选「形码整句」，
@@ -373,7 +372,7 @@ $PARAM_DEFAULTS = [ordered]@{
   ngram_group = $false
   prefix_confirm = $false
 }
-$PARAM_INT_KEYS  = @("ce_cands","cpu_cores","sent_beam")
+$PARAM_INT_KEYS  = @("cpu_cores","sent_beam")
 $PARAM_DBL_KEYS  = @()
 $PARAM_BOOL_KEYS = @("sentence_mode","xingma","debug_fusion","ngram_group","prefix_confirm")
 # 字符串型参数（不做数值解析，原样写回；空串合法 = 总是匹配）
@@ -430,7 +429,6 @@ function Update-LlmSection([string]$schemaPath, [hashtable]$p, [string]$modelPat
     "llm_rerank:",
     "  enabled: $(if ($p.enabled) { 'true' } else { 'false' })",
     "  code_pattern: $(Convert-ToYamlScalar $p.code_pattern)",
-    "  ce_cands: $($p.ce_cands)",
     "  sent_beam: $($p.sent_beam)",
     "  cpu_cores: $($p.cpu_cores)",
     "  sentence_mode: $(if ($p.sentence_mode) { 'true' } else { 'false' })",
@@ -492,7 +490,6 @@ function Get-LlmCfgLines([string]$modelPath, $prior, [bool]$enabled = $true) {
     "", "llm_rerank:",
     "  enabled: $(if ($enabled) { 'true' } else { 'false' })",
     "  code_pattern: $(Convert-ToYamlScalar $d.code_pattern)",
-    "  ce_cands: $($d.ce_cands)",
     "  sent_beam: $($d.sent_beam)",
     "  cpu_cores: $($d.cpu_cores)",
     "  sentence_mode: $(if ($d.sentence_mode) { 'true' } else { 'false' })",
@@ -971,16 +968,17 @@ function Download-NgramAction($Log) {
   & $Log "完成。"
 }
 
-# ── 线程数实测（2026-10-01 用户定案；2026-12-03 口径 = 10×4token）────────
+# ── 线程数实测（2026-10-01 用户定案；2026-12-10 口径 = 20×3token、CE2+CE3
+# 两步、ctx=0 = 生产字词口径）──────────────────────────────────────────
 # 起点 4 线程、终点 8 线程；本机不足 5 逻辑核**不实测**，直接取最大线程数。
-# 指标 = t_cand：候选段三次 decode（**标准测试固定 10 个 4-token 候选**
-# （CE2+CE3+CE4），首 token 互异，预填充不计）——2026-12-03 用户定案，
-# 与 ce_cands 输入框解耦；`--cands` 仍可手工覆盖 bench_threads.exe。
+# 指标 = t_cand：候选段两次 decode（**20 个 3-token 候选（CE2+CE3），首 token
+# 互异，预填充不计、ctx 固定 0**）——2026-12-10 用户令，与界面参数解耦；
+# `--cands` 仍可手工覆盖 bench_threads.exe。
 # 推荐规则本体在 bench_threads.exe 内（它打 `[RESULT]` 机器可读行），本脚本与
 # 两版 GUI 都只做「起进程 → 读结果文件 → 显示/回填」，避免两版各写一套规则。
 $BenchMinCores = 5        # 逻辑核 < 5 → 不实测，直接取最大线程数
 $BenchTrialsDef = 41      # 每档计时次数（41 × 5 档 ≈ 30 秒）
-$BenchCandsDef = 10       # 标准测试：10 个 4-token 候选（2026-12-03）
+$BenchCandsDef = 20       # 生产字词：20 行/步（2026-12-10 用户令）
 $BENCH_TMP = Join-Path $env:TEMP "rime_llm_bench_result.txt"
 $BENCH_PID = Join-Path $env:TEMP "rime_llm_bench.pid"
 $BENCH_LOG = Join-Path $env:TEMP "rime_llm_bench_stdout.txt"
@@ -1069,7 +1067,7 @@ function Stop-StaleBench {
 
 # 线程数实测（CLI = -CliAction bench；GUI 走同一套探测/规则，只是把推荐值回填输入框）
 function Bench-Action([string]$modelPath, [int]$trials, [int]$cands, $Log) {
-  & $Log "── 线程数实测（4~8 线程；t_cand = 10 个 4-token 候选的候选段；本机不足 $BenchMinCores 线程不实测）──"
+  & $Log "── 线程数实测（4~8 线程；t_cand = 20 个 3-token 候选 × CE2+CE3 两步；本机不足 $BenchMinCores 线程不实测）──"
   $cores = Get-LogicalCores
   if ($cores -lt $BenchMinCores) {
     & $Log "本机逻辑核 $cores（不足 $BenchMinCores）→ 不做实测，直接推荐最大线程数 $cores"
@@ -1109,7 +1107,7 @@ function Bench-Action([string]$modelPath, [int]$trials, [int]$cands, $Log) {
   $lines = @($text -split "`r?`n" | Where-Object { $_ -match '^\s*thr=' })
   while ($off -lt $lines.Count) { & $Log ("  " + $lines[$off].Trim()); $off++ }
   & $Log $r.Line
-  & $Log "推荐 CPU 线程数 = $($r.Rec)（t_cand $($r.RecMs) ms = 10 个 4-token 候选；最优 $($r.BestMs) ms @ $($r.Best) 线程，物理核 $($r.Phys)）"
+  & $Log "推荐 CPU 线程数 = $($r.Rec)（t_cand $($r.RecMs) ms = 20 个 3-token 候选 × CE2+CE3；最优 $($r.BestMs) ms @ $($r.Best) 线程，物理核 $($r.Phys)）"
   & $Log "在方案 llm_rerank 里设 cpu_cores: $($r.Rec)，然后重新部署（GUI 点『实测线程数』可直接采用）"
   return $r.Rec
 }
@@ -1215,9 +1213,9 @@ function Run-InstallerGui {
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
   $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n整句模式开启时本项固定为 .{2,}（输入框锁定）。"
-  $tipMaxCand = "参数行随模式切换（2026-12-07）：`n· 字词 = 评分候选数 ce_cands（整句 6 / 字词 10，硬上限 16；免费候选不计数）：层1 词频序前 N 个候选算完整 CE1-4（+ 尾长项），CE 免费候选也进窗。`n· 整句 = 组句束宽 sent_beam（4-8，默认 6）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本，wx1000 实测 beam8 为准确率峰值（默认 6 = 用户性价比取舍）。"
+  $tipMaxCand = "整句档参数（2026-12-10）：`n· 组句束宽 sent_beam（4-8，默认 6）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本，wx1000 实测 beam8 为准确率峰值（默认 6 = 用户性价比取舍）。`n字词模式无配置项：CE 固定 20 行/步、CE2+CE3 两步（CE1 免费），该项已按 2026-12-10 用户令退出配置面。"
   $tipCores = "推理用的 CPU 线程数（默认 4）。不要超过本机物理核；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
-  $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 标准测试 10 个 4-token 候选（CE2+CE3+CE4）的候选段延迟，预填充不计；`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
+  $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 生产字词口径：20 个 3-token 候选 × CE2+CE3 两步，预填充不计、ctx 固定 0——上文长度不影响每行边际与步地板）`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n开启后编码匹配固定为 .{2,}（2 码起参与重排，输入框锁定）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
   $tipNgram = "N-gram 组句候选 ngram_group（默认关闭；只在整句模式开启、方案输出简体时生效）。`n用万象 LTS 语言模型 + 词库生成整句候选（top-20），候选窗只显示首选 1 条。`n**本开关同时包含「前缀自动确认」**（2026-11-24 合并：确认信号只有组句前导词一条来源）：`n组句前导词概率 ≥0.95、且该词就是窗口融合序第 1 名（span/文本一致；确认后剩余 ≥2 音节，`n单字前导词例外 ≥1）时，下一次按键/刷新自动把它选入组合区（截段重译剩余码，不上屏）；`n误确认按退格即可回退。无上文时按词频序判同一条规则。`n需要资产：用户文件夹\llm_ngram\wanxiang-lts-zh-hans.gram（约 391 MB）`n+ llm_ngram\dicts\（六个词库）；缺失时自动关闭（60 秒后重试），不影响其它功能。"
   $tipMode = "模式（三互斥单选；2026-12-03 定案，2026-12-08 摊平为三档）：`n· 字词：只对单个词做 LLM CE 重排（默认）。`n· 音码整句：全拼/带调全拼/方言等音码方案。LLM beam 直接出句——候选 1 = 首选满句，`n  候选 2 = 不全自信时的最长自信前缀（可跨多个 token/词；选中只上屏前缀、`n  余码继续组合）；**全自信时只显示候选 1**（避免两条满句撑宽候选框）。`n  短码存在满覆盖词时不置顶、不出前缀，与满覆盖词同台比较融合分。`n  方案词典做繁→简归一化，套异形词改写表（方言繁体词典同样适用）。`n· 形码整句：五笔/虎码等码由字形派生的方案——形码无繁简归一化、`n  无异形词问题（繁简字形编码不同，如 开 fl / 開 af）。`n整句两档均锁定编码匹配 .{2,}，不使用 ngram / 句子 CE / 前缀自动确认，也无需万象资产。`nngram 两档（旧模式 2/3）已退役：旧方案里的 ngram_group / prefix_confirm`n键读取端忽略，保存时改写 false。"
@@ -1424,23 +1422,26 @@ function Run-InstallerGui {
 
   # ── 推理规模 + 候选排序融合（一行）：标签列用同一个实测宽度 ──
   $lwP = 0
-  foreach ($t in @("评分候选数:", "组句束宽(4-8):", "CPU 线程数:")) {
+  foreach ($t in @("组句束宽(4-8):", "CPU 线程数:")) {
     $w = ([System.Windows.Forms.TextRenderer]::MeasureText($t, $form.Font)).Width + 8
     if ($w -gt $lwP) { $lwP = $w }
   }
   $g3 = Add-Group $form "推理规模" $GX 358 $GW 122
   $rowY = 22
-  $lblMaxCand = Add-Ctl "Label" "评分候选数:" $g3 14 $rowY ($lwP + 4) 20
+  $lblMaxCand = Add-Ctl "Label" "组句束宽(4-8):" $g3 14 $rowY ($lwP + 4) 20
   $txtMaxCand = Add-Ctl "TextBox" "" $g3 (14 + $lwP + 10) ($rowY - 3) 64 22
   $script:tip.SetToolTip($txtMaxCand, $tipMaxCand)
-  Add-Help $g3 $tipMaxCand (Help-X $g3) ($rowY - 1) | Out-Null
-  # 参数行随模式切换（2026-12-07 sent_beam 配置项）：字词 = 评分候选数
-  #（ce_cands 1-16），整句 = 组句束宽（sent_beam 4-8）。双值槽：切入时框值
-  # 回存切出模式槽、装入切入模式槽——用户显式配置跨模式往返不丢。
-  # 2026-12-08 三档：只在跨「字词/整句」边界时换槽（音码整句 ↔ 形码整句
-  # 同用 beam 槽，prevMode 跟踪；radio 事件成对触发时以已勾选项为准）。
-  $script:slotCe = "10"
-  $script:slotBeam = "8"
+  $script:helpMaxCand = Add-Help $g3 $tipMaxCand (Help-X $g3) ($rowY - 1)
+  # 参数行（2026-12-10 用户令）：字词 CE 固定 20 行/步、退出配置面 → 字词档
+  # 整行隐藏；整句档只留「组句束宽 sent_beam」（4-8）。2026-12-08 三档：只在
+  # 跨「字词/整句」边界时切换（音码整句 ↔ 形码整句同档）。
+  $script:slotBeam = "6"
+  $script:showMaxCandRow = {
+    param([bool]$on)
+    $lblMaxCand.Visible = $on
+    $txtMaxCand.Visible = $on
+    $script:helpMaxCand.Visible = $on
+  }
   $script:onModeRowChanged = {
     if ($script:modeSuppress) { return }
     $m = if ($rbWord.Checked) { 0 } elseif ($rbXmSent.Checked) { 2 }
@@ -1448,14 +1449,12 @@ function Run-InstallerGui {
     $wasSent = ($script:prevMode -ge 1)
     if ((($m -ge 1) -ne $wasSent)) {
       if ($m -ge 1) {
-        $script:slotCe = $txtMaxCand.Text.Trim()
-        $txtMaxCand.Text = if ($script:slotBeam) { $script:slotBeam } else { "8" }
+        $txtMaxCand.Text = if ($script:slotBeam) { $script:slotBeam } else { "6" }
         $lblMaxCand.Text = "组句束宽(4-8):"
       } else {
         $script:slotBeam = $txtMaxCand.Text.Trim()
-        $txtMaxCand.Text = if ($script:slotCe) { $script:slotCe } else { "10" }
-        $lblMaxCand.Text = "评分候选数:"
       }
+      & $script:showMaxCandRow ($m -ge 1)
       $script:tip.SetToolTip($txtMaxCand, $tipMaxCand)
     }
     $script:prevMode = $m
@@ -1515,9 +1514,9 @@ function Run-InstallerGui {
   $lblFooter.Font = New-Object System.Drawing.Font($form.Font.FontFamily, [float]($form.Font.Size - 0.75))
 
   # 参数字段注册表（键 = llm_rerank 键名）；默认值回填（= lua cfg 默认）
+  # 2026-12-10：ce_cands 退出配置面 → 不再注册；sent_beam 走参数行单槽。
   $paramEdits = @{
     code_pattern = $txtCodePat
-    ce_cands = $txtMaxCand
     cpu_cores = $txtCores
   }
   foreach ($k in $PARAM_STR_KEYS) { $paramEdits[$k].Text = [string]$PARAM_DEFAULTS[$k] }
@@ -1537,12 +1536,12 @@ function Run-InstallerGui {
   $rbXmSent.Checked = ($dm -eq 2)
   $script:prevMode = $dm
   $script:modeSuppress = $false
-  # 参数行初始默认（2026-12-07 sent_beam：字词=评分候选数 10 / 整句=束宽 6）
-  $script:slotCe = if ($dm -eq 1) { "6" } else { "10" }
-  $script:slotBeam = "8"
-  $paramEdits["ce_cands"].Text = $script:slotCe
-  $lblMaxCand.Text = if ($dm -eq 1) { "组句束宽(4-8):" } else { "评分候选数:" }
-  $txtMaxCand.Text = $script:slotCe
+  # 参数行初始默认（2026-12-10）：只有整句档显示「组句束宽」，默认 6；
+  # 字词档整行隐藏（CE 固定 20 行/步，无配置项）。
+  $script:slotBeam = "6"
+  $lblMaxCand.Text = "组句束宽(4-8):"
+  $txtMaxCand.Text = $script:slotBeam
+  & $script:showMaxCandRow ($dm -ge 1)
 
   # ── 模型路径下拉扫描 + 模型状态（与源码版同款：只扫用户文件夹与
   #    %USERPROFILE%\gguf_models，避免遍历整盘）──
@@ -1691,11 +1690,6 @@ function Run-InstallerGui {
         $sec.ContainsKey("two_code_sentence")) {
       $v.sentence_mode = ($sec["two_code_sentence"] -ieq "true")
     }
-    # 计算候选数默认随模式（2026-12-05 用户定案：整句 6 / 字词 10）——
-    # 仅方案缺 ce_cands 键时按模式回填（显式配置照用）
-    if (-not ($sec -and $sec.ContainsKey("ce_cands"))) {
-      $v.ce_cands = if ($v.sentence_mode) { 6 } else { 10 }
-    }
     # 组句束宽（2026-12-07 sent_beam）：方案缺键回填默认 6（引擎 env 兜底）
     if (-not ($sec -and $sec.ContainsKey("sent_beam"))) {
       $v.sent_beam = $PARAM_DEFAULTS["sent_beam"]
@@ -1728,12 +1722,11 @@ function Run-InstallerGui {
       $txtCodePat.Enabled = $true
     }
     $script:modeSuppress = $false
-    # 参数行随模式（2026-12-07 sent_beam）：双值槽 + 标签/框按当前模式装入
-    #（radio 程序化赋值触发的槽往返被这里的显式赋值覆盖，终态正确）
-    $script:slotCe = [string]$v.ce_cands
+    # 参数行（2026-12-10）：只有整句档显示「组句束宽」；字词档整行隐藏。
     $script:slotBeam = [string]$v.sent_beam
-    $txtMaxCand.Text = if ([bool]$v.sentence_mode) { $script:slotBeam } else { $script:slotCe }
-    $lblMaxCand.Text = if ([bool]$v.sentence_mode) { "组句束宽(4-8):" } else { "评分候选数:" }
+    $txtMaxCand.Text = $script:slotBeam
+    $lblMaxCand.Text = "组句束宽(4-8):"
+    & $script:showMaxCandRow ([bool]$v.sentence_mode)
     # 模型路径：节里是正斜杠，显示统一反斜杠；未配置显示默认路径
     # （model_path 不在 $PARAM_*_KEYS 里——那是六个参数框的键集，故直接从节读）
     $mp = ""
@@ -1843,9 +1836,9 @@ function Run-InstallerGui {
     }
     Remove-Item $BENCH_TMP -Force -ErrorAction SilentlyContinue
     [void]$script:BenchText.Clear()
-    # 线程实测的候选数 = 标准测试固定 10 个 4-token 候选（2026-12-03 用户
-    # 定案；与「评分候选数」输入框解耦，保证不同配置下的延迟可比）。
-    $cands = Get-BenchCands ([string]$txtMaxCand.Text)
+    # 线程实测的候选数 = 生产字词口径固定 20 行/步（2026-12-10 用户令；
+    # 20×3-token、CE2+CE3 两步，与界面参数解耦，保证延迟可比）。
+    $cands = Get-BenchCands ([string]$BenchCands)
     try {
       $argList = @("--out", "`"$BENCH_TMP`"", "--trials", "$BenchTrials", "--cands", "$cands", "--no-wait", "`"$model`"")
       $script:BenchProc = Start-Process -FilePath $exe -ArgumentList $argList `
@@ -1859,7 +1852,7 @@ function Run-InstallerGui {
       return
     }
     $btnBench.Enabled = $false
-    $lblParamStatus.Text = "实测中…（4~$([Math]::Min($cores, 8)) 线程 × $BenchTrials 次，t_cand = 10 个 4-token 候选，约 30 秒，期间请勿打字）"
+    $lblParamStatus.Text = "实测中…（4~$([Math]::Min($cores, 8)) 线程 × $BenchTrials 次，t_cand = 20 个 3-token 候选 × CE2+CE3 两步，约 30 秒，期间请勿打字）"
     $BenchTimer.Start()
   }
 
@@ -1888,7 +1881,7 @@ function Run-InstallerGui {
       $lblParamStatus.Text = "本机不足 $BenchMinCores 线程，已直接填入最大线程数 $($r.Rec)（点『保存并生效』应用）"
       return
     }
-    $msg = "本机实测（t_cand = 10 个 4-token 候选的候选段毫秒数，越小越快）：`n`n$($r.Table)`n`n" +
+    $msg = "本机实测（t_cand = 20 个 3-token 候选 × CE2+CE3 两步的候选段毫秒数，越小越快）：`n`n$($r.Table)`n`n" +
            "推荐 CPU 线程数 = $($r.Rec)（t_cand $($r.RecMs) ms；最优 $($r.BestMs) ms @ $($r.Best) 线程，物理核 $($r.Phys)）。`n`n" +
            "采用该值吗？（采用后点『保存并生效』应用）"
     $ans = [System.Windows.Forms.MessageBox]::Show($msg, "线程数实测 — 推荐值",
@@ -1955,19 +1948,9 @@ function Run-InstallerGui {
       }
       $p[$k] = $n
     }
-    # ce_cands / sent_beam（2026-12-07 参数行随模式）：框值先归位当前模式
-    # 槽，两键都从槽解析落盘——隐藏键保持各自槽值（跨模式往返不丢显式值）
+    # sent_beam（2026-12-10 参数行单槽）：整句档读框值，字词档保持槽值
+    #（字词档不显示该行、也不写 ce_cands——CE 固定 20 行/步）。
     if ($rbSent.Checked -or $rbXmSent.Checked) { $script:slotBeam = $txtMaxCand.Text.Trim() }
-    else { $script:slotCe = $txtMaxCand.Text.Trim() }
-    $n = 0
-    if (-not [int]::TryParse([string]$script:slotCe, [ref]$n)) {
-      $lblParamStatus.Text = "『评分候选数』不是有效整数：$($script:slotCe)"
-      return
-    }
-    # 计算候选数内部硬限制 [1,16]（2026-12-05；默认随模式，显式值照用）
-    if ($n -lt 1) { $n = 1 }
-    if ($n -gt 16) { $n = 16 }
-    $p["ce_cands"] = $n
     $n = 0
     if (-not [int]::TryParse([string]$script:slotBeam, [ref]$n)) {
       $lblParamStatus.Text = "『组句束宽』不是有效整数：$($script:slotBeam)"
