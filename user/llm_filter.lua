@@ -2885,6 +2885,7 @@ return function(translation, env)
                          fc = br.full_confident,
                          prefix = br.prefix, pend = br.prefix_end,
                          rank_words = br.rank_words,
+                         sp = br.sp,   -- 每句置信（LTR 特征 p1/p2）
                          -- 协议 v10（2026-12-09）：用户词频先验状态 + 首选
                          -- 路径命中词（B/U 行数据源，与源码版同构）
                          uf_on = br.uf_on, uf_tick = br.uf_tick,
@@ -3290,26 +3291,186 @@ return function(translation, env)
                         tier = tier,
                         hit = r and 1 or 0,
                         rank = r or 0,
+                        start = s or 0,
                     }
                     wtags[c] = { hit = r and 1 or 0, rank = r or 0,
                                  tier = tier }
                 end
-                -- 层间顺序不变：span 降序 → 精确在联想前 → 单字整读层在前；
-                -- 层内 beam 命中按 rank 前置，未命中保持引擎原序（i 稳定）。
-                table.sort(items, function(a, b)
-                    if a.span ~= b.span then return a.span > b.span end
-                    if a.comp ~= b.comp then return a.comp < b.comp end
-                    if a.nch == 1 and b.nch == 1 and a.tier ~= b.tier then
-                        return a.tier < b.tier
+                -- LTR 树模型排序（2026-12-10 用户令，与源码版同模型/同特征）：
+                -- 特征 = span/类型/CE/beam 命中/置信/用户词频；CE 用一次同步
+                -- 评分（CE2+CE3 两步、≤32 行 = 生产字词同预算）。A/B：
+                -- _G.llm_sent_ltr=false 或 env RIME_LLM_SENT_LTR=0 回手写分层。
+                local ltr_on = (_G.llm_sent_ltr ~= false)
+                    and os.getenv("RIME_LLM_SENT_LTR") ~= "0"
+                local ltr_sc = nil
+                _G.llm_ltr_used = false
+                if ltr_on and llm and llm.ltr_score then
+                    local CE_MAXQ = 32
+                    local texts, ce_of = {}, {}
+                    for k = 1, #items do
+                        if k > CE_MAXQ then break end
+                        texts[#texts + 1] = items[k].c.text
                     end
-                    if a.hit ~= b.hit then return a.hit > b.hit end
-                    if a.rank ~= b.rank then return a.rank < b.rank end
-                    return a.i < b.i
-                end)
-                local ord = {}
-                for _, x in ipairs(pinned) do ord[#ord + 1] = x end
-                for _, x in ipairs(items) do ord[#ord + 1] = x.c end
-                out = ord
+                    if #texts >= 2 then
+                        local okc = pcall(llm.score, context, texts)
+                        if okc and llm.get_scores then
+                            local scm = llm.get_scores()
+                            if type(scm) == "table" then
+                                for _, t in ipairs(texts) do
+                                    local v = scm[t]
+                                    if type(v) == "number" and v > -1e9 then
+                                        ce_of[t] = -v   -- score = -加权 CE
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    local nt_of, ctxk = {}, 0
+                    if llm.tok_count then
+                        local okn, nt = pcall(llm.tok_count, texts)
+                        if okn and type(nt) == "table" then nt_of = nt end
+                        local okc2, ct = pcall(llm.tok_count, { context })
+                        if okc2 and type(ct) == "table" then
+                            ctxk = ct[context] or 0
+                        end
+                    end
+                    local spans, ces = {}, {}
+                    for k, x in ipairs(items) do spans[k] = x.span end
+                    local maxspan = 0
+                    for _, sv in ipairs(spans) do
+                        if sv > maxspan then maxspan = sv end
+                    end
+                    local n = #items
+                    for k, x in ipairs(items) do
+                        local t = x.c.text
+                        x.cov = ce_of[t] and 1 or 0
+                        x.ce = x.cov == 1 and ce_of[t] or 0
+                        if x.cov == 1 then ces[#ces + 1] = x.ce end
+                    end
+                    table.sort(ces)
+                    local ce_min = ces[1] or 0
+                    local ce_sec = ces[2] or ce_min
+                    -- 用户词频（词级聚合口径，源码 uf_eff/uf_uni 同式）
+                    local uf_eff, uf_uni, uf_hit = {}, {}, {}
+                    for k, x in ipairs(items) do
+                        local t = x.c.text
+                        local eff, uni = 0, 0
+                        if _G.user_freq_eff then
+                            local oke, v = pcall(_G.user_freq_eff, t, "")
+                            if oke and type(v) == "number" then eff = v end
+                        end
+                        if _G.user_unigram_term then
+                            local oku, v = pcall(_G.user_unigram_term, t, "")
+                            if oku and type(v) == "number" then uni = v end
+                        end
+                        uf_eff[k] = math.log(1 + eff)
+                        uf_uni[k] = uni   -- 已是 log(1+cum)
+                        uf_hit[k] = (eff > 0 or uni > 0) and 1 or 0
+                    end
+                    local ufmax, uf2 = 0, 0
+                    for k = 1, n do
+                        if uf_eff[k] > ufmax then ufmax = uf_eff[k] end
+                    end
+                    for k = 1, n do
+                        if uf_eff[k] < ufmax and uf_eff[k] > uf2 then
+                            uf2 = uf_eff[k]
+                        end
+                    end
+                    local ceord = {}
+                    for k = 1, n do ceord[k] = k end
+                    table.sort(ceord, function(a, b)
+                        if items[a].cov ~= items[b].cov then
+                            return items[a].cov > items[b].cov
+                        end
+                        if items[a].cov == 1 and items[a].ce ~= items[b].ce then
+                            return items[a].ce < items[b].ce
+                        end
+                        return a < b
+                    end)
+                    local ce_rank = {}
+                    for r, k in ipairs(ceord) do ce_rank[k] = r - 1 end
+                    local TYPE_ID = { phrase = 0, completion = 1, sentence = 2,
+                                      simplified = 3, uniquified = 4,
+                                      llm_oov = 5 }
+                    local f_sp = beam_dbg and beam_dbg.sp
+                    local f_p1 = (type(f_sp) == "table" and f_sp[1])
+                                 or (beam_dbg and beam_dbg.pfull) or 0
+                    local f_p2 = (type(f_sp) == "table" and f_sp[2]) or 0
+                    local f_pfull = (beam_dbg and beam_dbg.pfull) or 0
+                    local f_fc = (beam_dbg and beam_dbg.fc) and 1 or 0
+                    local f_pend = (beam_dbg and beam_dbg.pend) or 0
+                    local f_top = (beam_dbg and beam_dbg.text) or ""
+                    local rows = {}
+                    for k, x in ipairs(items) do
+                        local t = x.c.text
+                        local tlen = x.nch
+                        local ntok = nt_of[t] or 0
+                        local brank = (x.rank and x.rank > 0) and (x.rank - 1) or 0
+                        local sgt, seqn = 0, 0
+                        for _, sv in ipairs(spans) do
+                            if sv > x.span then sgt = sgt + 1 end
+                            if sv == x.span then seqn = seqn + 1 end
+                        end
+                        local ugap
+                        if uf_eff[k] == ufmax then
+                            ugap = uf_eff[k] - uf2
+                        else
+                            ugap = uf_eff[k] - ufmax
+                        end
+                        rows[k] = {
+                            x.span, tlen, ntok,
+                            (tlen == 1) and 1 or 0, (tlen >= 2) and 1 or 0,
+                            TYPE_ID[x.c.type] or 6,
+                            x.comp, x.tier, x.hit, brank,
+                            math.min(brank, 32),
+                            x.cov, x.ce, (x.cov == 1) and 0 or 1,
+                            (t == f_top) and 1 or 0,
+                            x.start or 0, seg_start, sgt, maxspan - x.span,
+                            sgt, seqn, n, ce_rank[k],
+                            (x.cov == 1) and (x.ce - ce_min) or 0,
+                            (x.cov == 1) and math.abs(x.ce - ce_sec) or 0,
+                            uf_eff[k], uf_uni[k], uf_hit[k], ugap,
+                            f_p1, f_p2, f_pfull, f_fc, f_pend, seg_start, ctxk
+                        }
+                    end
+                    local oks, scv = pcall(llm.ltr_score, rows)
+                    if oks and type(scv) == "table" and #scv == #items then
+                        ltr_sc = scv
+                    end
+                end
+                if ltr_sc then
+                    _G.llm_ltr_used = true
+                    -- 模型分数降序（同分保原输入序）；置顶候选仍在最前
+                    local idx = {}
+                    for k = 1, #items do idx[k] = k end
+                    table.sort(idx, function(a, b)
+                        if ltr_sc[a] ~= ltr_sc[b] then
+                            return ltr_sc[a] > ltr_sc[b]
+                        end
+                        return a < b
+                    end)
+                    local ord = {}
+                    for _, x in ipairs(pinned) do ord[#ord + 1] = x end
+                    for _, k in ipairs(idx) do ord[#ord + 1] = items[k].c end
+                    out = ord
+                else
+                    -- 层间顺序不变：span 降序 → 精确在联想前 → 单字整读层在前；
+                    -- 层内 beam 命中按 rank 前置，未命中保持引擎原序（i 稳定）。
+                    table.sort(items, function(a, b)
+                        if a.span ~= b.span then return a.span > b.span end
+                        if a.comp ~= b.comp then return a.comp < b.comp end
+                        if a.nch == 1 and b.nch == 1 and a.tier ~= b.tier then
+                            return a.tier < b.tier
+                        end
+                        if a.hit ~= b.hit then return a.hit > b.hit end
+                        if a.rank ~= b.rank then return a.rank < b.rank end
+                        return a.i < b.i
+                    end)
+                    local ord = {}
+                    for _, x in ipairs(pinned) do ord[#ord + 1] = x end
+                    for _, x in ipairs(items) do ord[#ord + 1] = x.c end
+                    out = ord
+                end
             end
         end
         -- 常开语料 W ok：window/final = 透传序前 20；flags=nofreq（研究侧

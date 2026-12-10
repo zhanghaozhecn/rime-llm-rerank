@@ -23,6 +23,7 @@ extern "C" {
 }
 
 #include "llama.h"
+#include "ltr_model.h"   // 2026-12-10 LTR 候选排序树表（与源码版同件同模型）
 
 #include <string>
 #include <vector>
@@ -3164,6 +3165,34 @@ static int lua_is_ready(lua_State * L) {
     return 1;
 }
 
+// llm.ltr_score(rows) → {score,...}：整句候选排序树表推理（2026-12-10，与
+// 源码版 kLtrScore 同一模型文件）。rows = 每行 kLtrFeatN 个数的数组；
+// 特征顺序见 ltr_model.h（span, tlen, ... ctxk）。纯 CPU 查表，无 decode。
+static int lua_ltr_score(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int n = (int)luaL_len(L, 1);
+    if (n > 256) n = 256;
+    lua_createtable(L, n, 0);
+    double x[kLtrFeatN];
+    for (int i = 1; i <= n; i++) {
+        lua_rawgeti(L, 1, i);
+        for (int k = 0; k < kLtrFeatN; k++) x[k] = 0.0;
+        if (lua_istable(L, -1)) {
+            int m = (int)luaL_len(L, -1);
+            if (m > kLtrFeatN) m = kLtrFeatN;
+            for (int k = 1; k <= m; k++) {
+                lua_rawgeti(L, -1, k);
+                x[k - 1] = (double)lua_tonumber(L, -1);
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+        lua_pushnumber(L, kLtrScore(x));
+        lua_rawseti(L, -2, i);
+    }
+    return 1;
+}
+
 // 光标上文（三层前两层，2026-09-10）：成功返回 (text, "com"|"uia")，
 // 无可用快照返回 nil —— lua 侧回落 commit_history。
 // COM/UIA 调用全部在后台线程（本函数只读 mutex 快照 + 前台窗口判定，
@@ -4002,6 +4031,10 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     lua_setfield(L, -2, "tok_count");
     lua_pushcfunction(L, lua_tok_ids);
     lua_setfield(L, -2, "tok_ids");
+
+    // LTR 候选排序树表推理（2026-12-10，与源码版同模型；纯查表零 decode）
+    lua_pushcfunction(L, lua_ltr_score);
+    lua_setfield(L, -2, "ltr_score");
 
     // 光标上文旁路（2026-09-10 三层上文前两层）：函数注册与 score/prepare
     // 同款（setfield 直挂，不走 __newindex 属性语义）

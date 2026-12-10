@@ -83,6 +83,11 @@ end
 local filter = dofile("../user/llm_filter.lua")
 assert(type(filter) == "function", "filter not loaded")
 
+-- 2026-12-10：LTR 树模型排序默认开（与源码版同模型）。下面 A–G 的「手写
+-- 分层 exact order」断言用 LTR=off 跑（回退路径必须保真）；LTR 路径在 H 段
+-- 单独验（pin 不变、路径生效、确定性）。
+_G.llm_sent_ltr = false
+
 -- W 行捕获（2026-12-06 直通冒烟）：桩掉真写入器（lua_host 无 rime 用户
 -- 目录，真函数本就是 no-op），逐运行检查 status/flags/window。
 local WROWS = {}
@@ -234,6 +239,36 @@ check("G2 FUSION 回退：W 行无 nofreq 标记",
       wr2 and (wr2.flags or "") ~= "nofreq",
       wr2 and tostring(wr2.flags))
 _G.llm_sent_fusion = nil
+
+-- H：LTR 树模型排序（2026-12-10 用户令，默认开；与源码版同模型/同特征）
+-- 模型分数替代手写分层；候选 1/2（beam 置顶）不受影响；CE 证据 = 一次
+-- 同步评分（CE2+CE3 两步、≤32 行）。
+_G.llm_sent_ltr = nil
+run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
+check("H1 LTR 生效（_G.llm_ltr_used）", _G.llm_ltr_used == true,
+      tostring(_G.llm_ltr_used))
+check("H2 LTR：beam 句仍置顶（税务/ngram_group）",
+      OUT[1] and OUT[1].text == "税务" and OUT[1].type == "ngram_group",
+      OUT[1] and (OUT[1].text .. "/" .. tostring(OUT[1].type)))
+local h_has = {}
+for _, c in ipairs(OUT) do h_has[c.text] = true end
+check("H3 LTR：同窗候选不丢（水务/水雾）", h_has["水务"] and h_has["水雾"],
+      table.concat((function() local t = {}
+        for _, c in ipairs(OUT) do t[#t + 1] = c.text end
+        return t end)(), ","))
+local h_ord1 = {}
+for _, c in ipairs(OUT) do h_ord1[#h_ord1 + 1] = c.text end
+run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
+local h_ord2 = {}
+for _, c in ipairs(OUT) do h_ord2[#h_ord2 + 1] = c.text end
+check("H4 LTR 排序确定（两次同序）",
+      table.concat(h_ord1, ",") == table.concat(h_ord2, ","),
+      table.concat(h_ord1, ",") .. " vs " .. table.concat(h_ord2, ","))
+run({ mkc("今天天气", 0, 4), mkc("具体", 0, 4), mkc("今天", 0, 2) },
+    "jttqzm", 6)
+check("H5 LTR：候选 1 = beam 选择", OUT[1] and OUT[1].text == "今天天气真美",
+      OUT[1] and OUT[1].text)
+_G.llm_sent_ltr = false
 
 print(string.format("PASS=%d FAIL=%d", OK, FAIL))
 if FAIL > 0 then error("smoke failed") end
