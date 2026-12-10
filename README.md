@@ -329,7 +329,8 @@ llm_rerank:
 
 > **整句候选排序 = LTR 树模型（2026-12-10 用户令，默认开；与源码版同模型）**：
 > 直通模式下，除候选 1/2（beam 置顶）外的全部候选按 LightGBM LambdaMART 分数降序
-> （特征 = span/类型/CE/beam 命中/置信/用户词频 36 维）。CE 证据 = 每键一次同步评分
+> （v12.10-5 起 **62 维** = 36 基 + CE 分量 8 + 句子前缀族 16 + beam share 2；
+> 本段下文的 36 维为 v12.10-3 历史）。CE 证据 = 每键一次同步评分
 > （CE2+CE3 两步、≤32 行，与生产字词同预算）。用户词频有效性已公平复核
 > （同 65 轮：with-uf valid top1 81.3% vs no-uf 77.3%）→ 只保留 with-uf 模型。
 > A/B：`_G.llm_sent_ltr=false` 或 env `RIME_LLM_SENT_LTR=0` 回手写分层。
