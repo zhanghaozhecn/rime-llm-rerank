@@ -2890,6 +2890,12 @@ return function(translation, env)
                          -- 路径命中词（B/U 行数据源，与源码版同构）
                          uf_on = br.uf_on, uf_tick = br.uf_tick,
                          uf_entries = br.uf_entries, uf_hits = br.uf_hits }
+            -- 句子文本列表（2026-12-10 LTR 句子前缀质量族用；br 是本 block
+            -- 的局部变量，后面 wrank/LTR 块不可见 → 提前摊平到 beam_dbg）
+            beam_dbg.sent_texts = {}
+            for si = 1, #(br.sentences or {}) do
+                beam_dbg.sent_texts[si] = br.sentences[si].text or ""
+            end
             local function mk(end_off, text, words)
                 if type(text) ~= "string" or text == "" or end_off <= 0
                         or end_off > #code then return nil end
@@ -3292,6 +3298,7 @@ return function(translation, env)
                         hit = r and 1 or 0,
                         rank = r or 0,
                         start = s or 0,
+                        ["end"] = e2 or 0,
                     }
                     wtags[c] = { hit = r and 1 or 0, rank = r or 0,
                                  tier = tier }
@@ -3324,6 +3331,13 @@ return function(translation, env)
                                 end
                             end
                         end
+                    end
+                    -- CE 分量（2026-12-10，62 维模型）：与上一次 score 的
+                    -- 候选对齐；缺分量（NaN/哨兵）→ nil，按 0 处理。
+                    local ce3_of = {}
+                    if llm.get_ce3 then
+                        local ok3, parts = pcall(llm.get_ce3)
+                        if ok3 and type(parts) == "table" then ce3_of = parts end
                     end
                     local nt_of, ctxk = {}, 0
                     if llm.tok_count then
@@ -3400,6 +3414,70 @@ return function(translation, env)
                     local f_fc = (beam_dbg and beam_dbg.fc) and 1 or 0
                     local f_pend = (beam_dbg and beam_dbg.pend) or 0
                     local f_top = (beam_dbg and beam_dbg.text) or ""
+                    -- 句子前缀质量族（2026-12-10，源码 p_t/cnt_t/... 同口径）
+                    local sents = (beam_dbg
+                                   and type(beam_dbg.sent_texts) == "table")
+                                  and beam_dbg.sent_texts or {}
+                    local n_gen = #sents
+                    local ulen = (utf8 and utf8.len) or
+                                 function(s) return #s end
+                    local f_top_len = ulen(f_top)
+                    local p_t, cnt_t, best_len = {}, {}, {}
+                    for k, x in ipairs(items) do
+                        local t = x.c.text
+                        local pt, ct, bl = 0, 0, 0
+                        for si = 1, n_gen do
+                            local st = sents[si] or ""
+                            if #st >= #t and st:sub(1, #t) == t then
+                                pt = pt + (tonumber(f_sp and f_sp[si]) or 0)
+                                ct = ct + 1
+                                local sl = ulen(st)
+                                if sl > bl then bl = sl end
+                            end
+                        end
+                        p_t[k], cnt_t[k], best_len[k] = pt, ct, bl
+                    end
+                    local max_sent_len = 0
+                    for si = 1, n_gen do
+                        local sl = ulen(sents[si] or "")
+                        if sl > max_sent_len then max_sent_len = sl end
+                    end
+                    local p_tot, p_max, max_tlen = 0, 0, 0
+                    for k = 1, n do
+                        p_tot = p_tot + p_t[k]
+                        if p_t[k] > p_max then p_max = p_t[k] end
+                        if items[k].nch > max_tlen then
+                            max_tlen = items[k].nch
+                        end
+                    end
+                    local p_ent = 0
+                    if p_tot > 0 then
+                        for k = 1, n do
+                            local q = p_t[k] / p_tot
+                            if q > 0 then p_ent = p_ent - q * math.log(q) end
+                        end
+                    end
+                    -- beam share（rank_words 的 share；绝对 start/end 键）
+                    local share_of, wsp_max, wsp_sec = {}, 0, 0
+                    if beam_dbg and type(beam_dbg.rank_words) == "table" then
+                        for _, w in ipairs(beam_dbg.rank_words) do
+                            if w.text then
+                                share_of[w.text .. "\t" .. w.start .. "\t"
+                                          .. w["end"]] =
+                                    tonumber(w.share) or 0
+                            end
+                        end
+                    end
+                    for k = 1, n do
+                        local x = items[k]
+                        local v = share_of[x.c.text .. "\t" .. (x.start or 0)
+                                           .. "\t" .. (x["end"] or 0)] or 0
+                        if v > wsp_max then
+                            wsp_sec, wsp_max = wsp_max, v
+                        elseif v > wsp_sec then
+                            wsp_sec = v
+                        end
+                    end
                     local rows = {}
                     for k, x in ipairs(items) do
                         local t = x.c.text
@@ -3417,6 +3495,50 @@ return function(translation, env)
                         else
                             ugap = uf_eff[k] - ufmax
                         end
+                        -- 扩展 26 维（2026-12-10 62 维模型）：CE 分量 /
+                        -- 句子前缀质量族 / beam share（列序与源码 xe 一致）
+                        local parts = ce3_of[t]
+                        local ce1v = (parts and tonumber(parts[1])) or 0
+                        local ce2v = (parts and tonumber(parts[2])) or 0
+                        local ce3v = (parts and tonumber(parts[3])) or 0
+                        local ce_tail = math.max(0, ntok - 3)
+                        local ce_per_tok = (x.cov == 1 and ntok > 0)
+                            and (x.ce / ntok) or 0
+                        local ce_per_char = (x.cov == 1 and tlen > 0)
+                            and (x.ce / tlen) or 0
+                        local chars_per_tok = (ntok > 0) and (tlen / ntok) or 0
+                        local ce_src = (x.cov == 1) and 1 or 0
+                        local cnt_ratio = (n_gen > 0) and (cnt_t[k] / n_gen) or 0
+                        local p_rank, n_longer, p_max_longer = 0, 0, 0
+                        for j = 1, n do
+                            if p_t[j] > p_t[k] then p_rank = p_rank + 1 end
+                            if items[j].nch > tlen then
+                                n_longer = n_longer + 1
+                                if p_t[j] > p_max_longer then
+                                    p_max_longer = p_t[j]
+                                end
+                            end
+                        end
+                        local p_share = (p_tot > 0) and (p_t[k] / p_tot) or 0
+                        local p_norm = (p_t[k] > 0)
+                            and (p_t[k] ^ (1 / math.max(tlen, 1))) or 0
+                        local p_argmax =
+                            (p_max > 0 and p_t[k] >= p_max - 1e-15) and 1 or 0
+                        local bl = (best_len[k] > 0) and best_len[k]
+                                   or max_sent_len
+                        local srem = math.max(0, bl - tlen)
+                        local tl_ratio = (max_tlen > 0)
+                            and (tlen / max_tlen) or 0
+                        local t_chars_cov = tlen / math.max(x.span, 1)
+                        local is_prefix_top = (f_top ~= "" and #t < #f_top
+                            and f_top:sub(1, #t) == t) and 1 or 0
+                        local pcover = (f_top_len > 0)
+                            and (tlen / f_top_len) or 0
+                        local wshare = share_of[t .. "\t" .. (x.start or 0)
+                                               .. "\t"
+                                               .. (x["end"] or 0)] or 0
+                        local wshare_gap = wshare -
+                            ((wshare == wsp_max) and wsp_sec or wsp_max)
                         rows[k] = {
                             x.span, tlen, ntok,
                             (tlen == 1) and 1 or 0, (tlen >= 2) and 1 or 0,
@@ -3430,7 +3552,15 @@ return function(translation, env)
                             (x.cov == 1) and (x.ce - ce_min) or 0,
                             (x.cov == 1) and math.abs(x.ce - ce_sec) or 0,
                             uf_eff[k], uf_uni[k], uf_hit[k], ugap,
-                            f_p1, f_p2, f_pfull, f_fc, f_pend, seg_start, ctxk
+                            f_p1, f_p2, f_pfull, f_fc, f_pend, seg_start, ctxk,
+                            -- 扩展 26 维（CE 8 + SENT 16 + SHARE 2）
+                            ce1v, ce2v, ce3v, ce_tail, ce_per_tok,
+                            ce_per_char, chars_per_tok, ce_src,
+                            p_t[k], cnt_ratio, n_gen, p_rank, p_share, p_ent,
+                            p_norm, n_longer, p_max_longer,
+                            p_max_longer - p_t[k],
+                            p_argmax, srem, tl_ratio, t_chars_cov,
+                            is_prefix_top, pcover, wshare, wshare_gap
                         }
                     end
                     local oks, scv = pcall(llm.ltr_score, rows)
