@@ -1601,8 +1601,13 @@ bool Beam::RunLocked(const std::string &code,
     // 之后位置（回删/多音节键的续 decode）不再附。
     const int n_extra =
         (extra && extra_out && !extra_attached) ? (int)extra->size() : 0;
-    // 稀疏 head：只在纯 beam 批启用（extra 行要满 logits + CE_LSE）
-    const bool sparse_step = kSparseHead && !kBeamRows && n_extra == 0;
+    // 稀疏 head：只在纯 beam 批启用（extra 行要满 logits + CE_LSE）。
+    // 2026-12-11 修（与源码版同构）：末 16 个位置（进 CacheState.logits 的
+    // 窗口）必须满 head——稀疏行其余 token 是 -inf，缓存后下一键代码变长、
+    // 该位置解锁的新长词 token 仍为 -inf → 路径不可达（wx1000 93%→47%）。
+    const bool cacheable_pos = pos >= n - 16;
+    const bool sparse_step =
+        kSparseHead && !kBeamRows && n_extra == 0 && !cacheable_pos;
     std::vector<int32_t> sparse_ids;
     if (sparse_step) sparse_ids = make_sparse_ids(pos);
     const int batch_rows = total_rows + n_extra;
