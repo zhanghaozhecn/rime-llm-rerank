@@ -1,6 +1,18 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
-> **2026-12-10 llama.cpp 升级（与源码版同步）**：依赖镜像升到 `758aae5ae`
+> **2026-12-11 稀疏 head / CE_LSE 条件化 / beam 行扫描关闭（与源码版同步）**：
+> - C++ beam 每步只请求 `edges[pos]` + 终态 `cids` 的 logits（镜像
+>   `llama_set_logits_ids` gather 头），不再算满 36k 词表；CE/ctx 保持满 head。
+>   `RIME_LLM_SPARSE_HEAD=0` 关。
+> - beam/前缀 decode 关图内 CE_LSE（`RIME_LLM_CE_LSE_BEAM=0` 恢复）；
+>   `kBeamRows` 默认关闭（`Result.paths` 恒空，宿主 36k 扫描纯废；
+>   `RIME_LLM_BEAM_ROWS=1` 恢复）；CE2+CE3 自适应单批合并
+>   （`RIME_LLM_MERGE23`）。
+> - `rime_llm.dll` = `a0583fe7`（6,196,224 B）；smoke 全过：beam_filter 27/27、
+>   live_passthrough 13/13、dict_lex 13/13、ltr、ce_bias、ce4、prior_rewrite 6/6、
+>   beam_uf。
+>
+> **上一版 2026-12-10 llama.cpp 升级（与源码版同步）**：依赖镜像升到 `758aae5ae`
 > （2026-12-10，1.1.1-dev / ggml 1.2.0）；`rime_llm.dll` 与 `bin/bench_threads.exe`
 > 重链新库（CE_LSE 图内算子保留）。冒烟 `smoke_beam_filter` 27/27、
 > `smoke_ltr` 逐位、`smoke_live_passthrough` 13/13、`smoke_dict_lex` 13/13。
