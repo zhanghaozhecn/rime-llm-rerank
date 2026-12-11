@@ -31,9 +31,24 @@ constexpr float kLogZ = 12.521881f;
 // 免费行扩容（2026-12-05）：行归一化 + 每步绝对 CE 导出开关。kLogZ 常数
 // 只用于 beam 搜索排序（官方 snlm 校准值）；导出给 score_batch 的 CE 必须与
 // ce_target 同式（动态行 lse），否则词候选 CE 尺度错、融合序被污染。
-// A/B：RIME_LLM_BEAM_ROWS=0 关（行归一化扫描 ~40µs/行随开关省掉）。
+// 2026-12-11 默认关闭：Result.paths 恒空（终态桶 slp/tseq 不匹配），免费行
+// 命中 0，宿主 36k 词表扫描 ~6.5ms/键；A/B：RIME_LLM_BEAM_ROWS=1 恢复。
 static const bool kBeamRows = [] {
   const char *e = getenv("RIME_LLM_BEAM_ROWS");
+  return e && e[0] != '0';
+}();
+
+// CE_LSE 跳过（2026-12-11）：beam 只用 logits（kLogZ 常量）；关掉图内
+// (max,skip-logsumexp) 省每行 ~0.145ms 词表扫描。A/B：=0 恢复。
+static const bool kBeamCeLseOff = [] {
+  const char *e = getenv("RIME_LLM_CE_LSE_BEAM");
+  return !(e && e[0] == '0');
+}();
+
+// 稀疏 head（2026-12-11）：beam 步只算 lattice 边/闭合标点的 logits（gather
+// 输出词表行）；CE/ctx 保持满 head。与 kBeamRows 互斥。A/B：=0 关闭。
+static const bool kSparseHead = [] {
+  const char *e = getenv("RIME_LLM_SPARSE_HEAD");
   return !(e && e[0] == '0');
 }();
 
@@ -1228,6 +1243,9 @@ bool Beam::RunLocked(const std::string &code,
         b.logits[i] = (i + 1 == prefix_ids.size()) ? 1 : 0;
       }
       b.n_tokens = (int)prefix_ids.size();
+      // legacy 前缀路径保持满 head（root 边集每键可能新增长词）
+      llama_set_logits_ids(s.ctx, nullptr, 0);
+      llama_set_ce_lse(s.ctx, kBeamCeLseOff ? false : true);
       if (llama_decode(s.ctx, b) != 0) {
         beam_log("beam: prefix decode failed prefix_len=%d", prefix_len);
         llama_batch_free(b);
@@ -1404,6 +1422,18 @@ bool Beam::RunLocked(const std::string &code,
   for (int i = 0; i < 4; i++)
     if (s.closure_ids[i] >= 0) cids.push_back((uint32_t)s.closure_ids[i]);
 
+  // 稀疏 head 的 id 集：该位置的格边 token + 终态的闭合标点（去重）
+  auto make_sparse_ids = [&](int pos) {
+    std::vector<int32_t> ids;
+    if (pos < n)
+      for (const auto &e : edges[(size_t)pos]) ids.push_back((int32_t)e.tid);
+    if (pos == n)
+      for (uint32_t t : cids) ids.push_back((int32_t)t);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+  };
+
   for (int pos = start_pos; pos <= n; pos++) {
     if (buckets[(size_t)pos].empty() || !can[(size_t)pos]) continue;
 
@@ -1571,6 +1601,10 @@ bool Beam::RunLocked(const std::string &code,
     // 之后位置（回删/多音节键的续 decode）不再附。
     const int n_extra =
         (extra && extra_out && !extra_attached) ? (int)extra->size() : 0;
+    // 稀疏 head：只在纯 beam 批启用（extra 行要满 logits + CE_LSE）
+    const bool sparse_step = kSparseHead && !kBeamRows && n_extra == 0;
+    std::vector<int32_t> sparse_ids;
+    if (sparse_step) sparse_ids = make_sparse_ids(pos);
     const int batch_rows = total_rows + n_extra;
     llama_batch b = llama_batch_init(batch_rows > 0 ? batch_rows : 1, 0, 1);
     b.n_tokens = 0;
@@ -1628,6 +1662,11 @@ bool Beam::RunLocked(const std::string &code,
         b.logits[row] = 1;
       }
       b.n_tokens = row;
+      if (sparse_step && !sparse_ids.empty())
+        llama_set_logits_ids(s.ctx, sparse_ids.data(), (int32_t)sparse_ids.size());
+      else
+        llama_set_logits_ids(s.ctx, nullptr, 0);
+      llama_set_ce_lse(s.ctx, kBeamCeLseOff ? (n_extra > 0) : true);
       if (llama_decode(s.ctx, b) != 0) {
         beam_log("beam: decode failed pos=%d m=%d rows=%d max_seq=%d reused=%d",
                  pos, m, row, s.max_seq, (int)reused);
