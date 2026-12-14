@@ -1,6 +1,6 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
-> **2026-12-14 晚 句/词排序收口第二轮（同步源码版 §7l；本地未提交）**：
+> **2026-12-14 晚 句/词排序收口第二轮（同步源码版 §7l；已提交推送）**：
 > - **单字 tier 无表 fallback**：`syll_chars.tsv` 缺失（如 rime_ice）时
 >   用 `Beam::SingleCharExactReading`（新桥 `llm.single_char_exact_reading`）
 >   判：读音拼接 == slice → 整读；读音与 slice 互为前缀 → tier1；
@@ -14,7 +14,8 @@
 >   `ce_bias_table/ce_share_table`；仅诊断，不参与默认直通排序）。
 > - 插件的 CE 补算仍为同步 `llm.score` 批算（已知偏差），队列优先级
 >   修正（注入词优先）在源码版落地；插件与源码版候选序非严格逐位一致。
-> - 本批 `rime_llm.dll` = `94e08e9f`（lua 已同步）；冒烟
+> - 本批提交 `def1eca`（代码/lua/dll/冒烟）+ `909ce1e`（README），已推送
+>   origin/master；`rime_llm.dll` = `94e08e9f`（lua 已同步）；冒烟
 >   `smoke_sent_rank` 8/8、`smoke_beam_filter` 25/25、`smoke_pkeys` 22/22、
 >   `smoke_live_passthrough` 13/13、`smoke_dict_lex` 13/13、
 >   `smoke_prior_rewrite` 6/6，回归 beam/parity/uf/sentence_mode/ce_bias OK
