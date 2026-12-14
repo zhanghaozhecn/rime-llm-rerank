@@ -1,5 +1,25 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-14 晚 句/词排序收口第二轮（同步源码版 §7l；本地未提交）**：
+> - **单字 tier 无表 fallback**：`syll_chars.tsv` 缺失（如 rime_ice）时
+>   用 `Beam::SingleCharExactReading`（新桥 `llm.single_char_exact_reading`）
+>   判：读音拼接 == slice → 整读；读音与 slice 互为前缀 → tier1；
+>   表内无该字/读音对不上/未就绪 → 不判（保持引擎序）。表存在仍走
+>   `syll_judge`；`RIME_LLM_TIER_FALLBACK=0` / `RIME_LLM_EXACT_TIER=0` 关。
+> - **排序触发解耦 rank_words**：删除 `#rw > 0` 门，beam 成功即可走
+>   span→comp→tier→cov→CE→引擎序（hit/rank 早已退出排序）。
+> - **CESTEPS 默认 3→2**（树模型已删；45 词 contextual bench + 10 长句
+>   fresh-process 对照 2 vs 3 菜单 0/55 差异、top1 全同，省一步 decode）。
+> - **调试 comment 的 CE 偏置 b** 不再硬编码 0（debug 模式加载
+>   `ce_bias_table/ce_share_table`；仅诊断，不参与默认直通排序）。
+> - 插件的 CE 补算仍为同步 `llm.score` 批算（已知偏差），队列优先级
+>   修正（注入词优先）在源码版落地；插件与源码版候选序非严格逐位一致。
+> - 本批 `rime_llm.dll` = `94e08e9f`（lua 已同步）；冒烟
+>   `smoke_sent_rank` 8/8、`smoke_beam_filter` 25/25、`smoke_pkeys` 22/22、
+>   `smoke_live_passthrough` 13/13、`smoke_dict_lex` 13/13、
+>   `smoke_prior_rewrite` 6/6，回归 beam/parity/uf/sentence_mode/ce_bias OK
+>   （lua_host 收尾 rc=139 既有）。
+>
 > **2026-12-14 候选 2 显示门 + 组句 comment 概率 + 纠错并入全量重算 + cpp 池 768（同步源码；本地未提交）**：
 > - **候选 2 显示门**（源码同构；用户令「不标定」，**同日修订：门改第二句
 >   自身概率、取消首句判断**）：第二句概率 **<1% 不显示**（≥1% 才放）——
