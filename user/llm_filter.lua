@@ -3803,8 +3803,11 @@ return function(translation, env)
                         if ac == 1 and bc == 1 and a.cev ~= b.cev then
                             return a.cev < b.cev
                         end
-                        if a.hit ~= b.hit then return a.hit > b.hit end
-                        if a.rank ~= b.rank then return a.rank < b.rank end
+                        -- 2026-12-14 用户令（第三批）：去掉 beam 词表名次键
+                        -- （hit/rank）——都是 cov=0 = 没有证据，此时排序不重
+                        -- 要，引擎原序本身合理；用窄束剪枝幸存者的名次去排
+                        -- 等于把「beam 没走到」误读成「差」。hit/rank 仍照常
+                        -- 计算（协议 C 行尾 / 诊断），只是不参与排序。
                         return a.i < b.i
                     end)
                     -- 调试模式候选 comment（2026-12-14 用户令，源码 ③ 同构）：
