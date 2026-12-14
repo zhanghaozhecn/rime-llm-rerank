@@ -3409,287 +3409,6 @@ return function(translation, env)
                     wtags[c] = { hit = r and 1 or 0, rank = r or 0,
                                  tier = tier }
                 end
-                -- LTR 树模型排序（2026-12-13 用户令退役，源码 12.13-4 同构）：
-                -- 逐词选择大样本树 vs 手写规则打平（96.54% vs 96.45%）→
-                -- 默认关，退回手写分层；62 维模型与特征代码保留。
-                -- A/B 重开：_G.llm_sent_ltr=true 或 env RIME_LLM_SENT_LTR=1。
-                local ltr_on = (_G.llm_sent_ltr == true)
-                    or os.getenv("RIME_LLM_SENT_LTR") == "1"
-                local ltr_sc = nil
-                _G.llm_ltr_used = false
-                if ltr_on and llm and llm.ltr_score then
-                    local CE_MAXQ = 32
-                    local texts, ce_of = {}, {}
-                    for k = 1, #items do
-                        if k > CE_MAXQ then break end
-                        texts[#texts + 1] = items[k].c.text
-                    end
-                    if #texts >= 2 then
-                        local okc = pcall(llm.score, context, texts)
-                        if okc and llm.get_scores then
-                            local scm = llm.get_scores()
-                            if type(scm) == "table" then
-                                for _, t in ipairs(texts) do
-                                    local v = scm[t]
-                                    if type(v) == "number" and v > -1e9 then
-                                        ce_of[t] = -v   -- score = -加权 CE
-                                    end
-                                end
-                            end
-                        end
-                    end
-                    -- CE 分量（2026-12-10，62 维模型）：与上一次 score 的
-                    -- 候选对齐；缺分量（NaN/哨兵）→ nil，按 0 处理。
-                    local ce3_of = {}
-                    if llm.get_ce3 then
-                        local ok3, parts = pcall(llm.get_ce3)
-                        if ok3 and type(parts) == "table" then ce3_of = parts end
-                    end
-                    local nt_of, ctxk = {}, 0
-                    if llm.tok_count then
-                        local okn, nt = pcall(llm.tok_count, texts)
-                        if okn and type(nt) == "table" then nt_of = nt end
-                        local okc2, ct = pcall(llm.tok_count, { context })
-                        if okc2 and type(ct) == "table" then
-                            ctxk = ct[context] or 0
-                        end
-                    end
-                    local spans, ces = {}, {}
-                    for k, x in ipairs(items) do spans[k] = x.span end
-                    local maxspan = 0
-                    for _, sv in ipairs(spans) do
-                        if sv > maxspan then maxspan = sv end
-                    end
-                    local n = #items
-                    for k, x in ipairs(items) do
-                        local t = x.c.text
-                        x.cov = ce_of[t] and 1 or 0
-                        x.ce = x.cov == 1 and ce_of[t] or 0
-                        if x.cov == 1 then ces[#ces + 1] = x.ce end
-                    end
-                    table.sort(ces)
-                    local ce_min = ces[1] or 0
-                    local ce_sec = ces[2] or ce_min
-                    -- 用户词频（词级聚合口径，源码 uf_eff/uf_uni 同式）
-                    local uf_eff, uf_uni, uf_hit = {}, {}, {}
-                    for k, x in ipairs(items) do
-                        local t = x.c.text
-                        local eff, uni = 0, 0
-                        if _G.user_freq_eff then
-                            local oke, v = pcall(_G.user_freq_eff, t, "")
-                            if oke and type(v) == "number" then eff = v end
-                        end
-                        if _G.user_unigram_term then
-                            local oku, v = pcall(_G.user_unigram_term, t, "")
-                            if oku and type(v) == "number" then uni = v end
-                        end
-                        uf_eff[k] = math.log(1 + eff)
-                        uf_uni[k] = uni   -- 已是 log(1+cum)
-                        uf_hit[k] = (eff > 0 or uni > 0) and 1 or 0
-                    end
-                    local ufmax, uf2 = 0, 0
-                    for k = 1, n do
-                        if uf_eff[k] > ufmax then ufmax = uf_eff[k] end
-                    end
-                    for k = 1, n do
-                        if uf_eff[k] < ufmax and uf_eff[k] > uf2 then
-                            uf2 = uf_eff[k]
-                        end
-                    end
-                    local ceord = {}
-                    for k = 1, n do ceord[k] = k end
-                    table.sort(ceord, function(a, b)
-                        if items[a].cov ~= items[b].cov then
-                            return items[a].cov > items[b].cov
-                        end
-                        if items[a].cov == 1 and items[a].ce ~= items[b].ce then
-                            return items[a].ce < items[b].ce
-                        end
-                        return a < b
-                    end)
-                    local ce_rank = {}
-                    for r, k in ipairs(ceord) do ce_rank[k] = r - 1 end
-                    local TYPE_ID = { phrase = 0, completion = 1, sentence = 2,
-                                      simplified = 3, uniquified = 4,
-                                      llm_oov = 5 }
-                    local f_sp = beam_dbg and beam_dbg.sp
-                    local f_p1 = (type(f_sp) == "table" and f_sp[1])
-                                 or (beam_dbg and beam_dbg.pfull) or 0
-                    local f_p2 = (type(f_sp) == "table" and f_sp[2]) or 0
-                    local f_pfull = (beam_dbg and beam_dbg.pfull) or 0
-                    local f_fc = (beam_dbg and beam_dbg.fc) and 1 or 0
-                    local f_pend = (beam_dbg and beam_dbg.pend) or 0
-                    local f_top = (beam_dbg and beam_dbg.text) or ""
-                    -- 句子前缀质量族（2026-12-10，源码 p_t/cnt_t/... 同口径）
-                    local sents = (beam_dbg
-                                   and type(beam_dbg.sent_texts) == "table")
-                                  and beam_dbg.sent_texts or {}
-                    local n_gen = #sents
-                    local ulen = (utf8 and utf8.len) or
-                                 function(s) return #s end
-                    local f_top_len = ulen(f_top)
-                    local p_t, cnt_t, best_len = {}, {}, {}
-                    for k, x in ipairs(items) do
-                        local t = x.c.text
-                        local pt, ct, bl = 0, 0, 0
-                        for si = 1, n_gen do
-                            local st = sents[si] or ""
-                            if #st >= #t and st:sub(1, #t) == t then
-                                pt = pt + (tonumber(f_sp and f_sp[si]) or 0)
-                                ct = ct + 1
-                                local sl = ulen(st)
-                                if sl > bl then bl = sl end
-                            end
-                        end
-                        p_t[k], cnt_t[k], best_len[k] = pt, ct, bl
-                    end
-                    local max_sent_len = 0
-                    for si = 1, n_gen do
-                        local sl = ulen(sents[si] or "")
-                        if sl > max_sent_len then max_sent_len = sl end
-                    end
-                    local p_tot, p_max, max_tlen = 0, 0, 0
-                    for k = 1, n do
-                        p_tot = p_tot + p_t[k]
-                        if p_t[k] > p_max then p_max = p_t[k] end
-                        if items[k].nch > max_tlen then
-                            max_tlen = items[k].nch
-                        end
-                    end
-                    local p_ent = 0
-                    if p_tot > 0 then
-                        for k = 1, n do
-                            local q = p_t[k] / p_tot
-                            if q > 0 then p_ent = p_ent - q * math.log(q) end
-                        end
-                    end
-                    -- beam share（rank_words 的 share；绝对 start/end 键）
-                    local share_of, wsp_max, wsp_sec = {}, 0, 0
-                    if beam_dbg and type(beam_dbg.rank_words) == "table" then
-                        for _, w in ipairs(beam_dbg.rank_words) do
-                            if w.text then
-                                share_of[w.text .. "\t" .. w.start .. "\t"
-                                          .. w["end"]] =
-                                    tonumber(w.share) or 0
-                            end
-                        end
-                    end
-                    for k = 1, n do
-                        local x = items[k]
-                        local v = share_of[x.c.text .. "\t" .. (x.start or 0)
-                                           .. "\t" .. (x["end"] or 0)] or 0
-                        if v > wsp_max then
-                            wsp_sec, wsp_max = wsp_max, v
-                        elseif v > wsp_sec then
-                            wsp_sec = v
-                        end
-                    end
-                    local rows = {}
-                    for k, x in ipairs(items) do
-                        local t = x.c.text
-                        local tlen = x.nch
-                        local ntok = nt_of[t] or 0
-                        local brank = (x.rank and x.rank > 0) and (x.rank - 1) or 0
-                        local sgt, seqn = 0, 0
-                        for _, sv in ipairs(spans) do
-                            if sv > x.span then sgt = sgt + 1 end
-                            if sv == x.span then seqn = seqn + 1 end
-                        end
-                        local ugap
-                        if uf_eff[k] == ufmax then
-                            ugap = uf_eff[k] - uf2
-                        else
-                            ugap = uf_eff[k] - ufmax
-                        end
-                        -- 扩展 26 维（2026-12-10 62 维模型）：CE 分量 /
-                        -- 句子前缀质量族 / beam share（列序与源码 xe 一致）
-                        local parts = ce3_of[t]
-                        local ce1v = (parts and tonumber(parts[1])) or 0
-                        local ce2v = (parts and tonumber(parts[2])) or 0
-                        local ce3v = (parts and tonumber(parts[3])) or 0
-                        local ce_tail = math.max(0, ntok - 3)
-                        local ce_per_tok = (x.cov == 1 and ntok > 0)
-                            and (x.ce / ntok) or 0
-                        local ce_per_char = (x.cov == 1 and tlen > 0)
-                            and (x.ce / tlen) or 0
-                        local chars_per_tok = (ntok > 0) and (tlen / ntok) or 0
-                        local ce_src = (x.cov == 1) and 1 or 0
-                        local cnt_ratio = (n_gen > 0) and (cnt_t[k] / n_gen) or 0
-                        local p_rank, n_longer, p_max_longer = 0, 0, 0
-                        for j = 1, n do
-                            if p_t[j] > p_t[k] then p_rank = p_rank + 1 end
-                            if items[j].nch > tlen then
-                                n_longer = n_longer + 1
-                                if p_t[j] > p_max_longer then
-                                    p_max_longer = p_t[j]
-                                end
-                            end
-                        end
-                        local p_share = (p_tot > 0) and (p_t[k] / p_tot) or 0
-                        local p_norm = (p_t[k] > 0)
-                            and (p_t[k] ^ (1 / math.max(tlen, 1))) or 0
-                        local p_argmax =
-                            (p_max > 0 and p_t[k] >= p_max - 1e-15) and 1 or 0
-                        local bl = (best_len[k] > 0) and best_len[k]
-                                   or max_sent_len
-                        local srem = math.max(0, bl - tlen)
-                        local tl_ratio = (max_tlen > 0)
-                            and (tlen / max_tlen) or 0
-                        local t_chars_cov = tlen / math.max(x.span, 1)
-                        local is_prefix_top = (f_top ~= "" and #t < #f_top
-                            and f_top:sub(1, #t) == t) and 1 or 0
-                        local pcover = (f_top_len > 0)
-                            and (tlen / f_top_len) or 0
-                        local wshare = share_of[t .. "\t" .. (x.start or 0)
-                                               .. "\t"
-                                               .. (x["end"] or 0)] or 0
-                        local wshare_gap = wshare -
-                            ((wshare == wsp_max) and wsp_sec or wsp_max)
-                        rows[k] = {
-                            x.span, tlen, ntok,
-                            (tlen == 1) and 1 or 0, (tlen >= 2) and 1 or 0,
-                            TYPE_ID[x.c.type] or 6,
-                            x.comp, x.tier, x.hit, brank,
-                            math.min(brank, 32),
-                            x.cov, x.ce, (x.cov == 1) and 0 or 1,
-                            (t == f_top) and 1 or 0,
-                            x.start or 0, seg_start, sgt, maxspan - x.span,
-                            sgt, seqn, n, ce_rank[k],
-                            (x.cov == 1) and (x.ce - ce_min) or 0,
-                            (x.cov == 1) and math.abs(x.ce - ce_sec) or 0,
-                            uf_eff[k], uf_uni[k], uf_hit[k], ugap,
-                            f_p1, f_p2, f_pfull, f_fc, f_pend, seg_start, ctxk,
-                            -- 扩展 26 维（CE 8 + SENT 16 + SHARE 2）
-                            ce1v, ce2v, ce3v, ce_tail, ce_per_tok,
-                            ce_per_char, chars_per_tok, ce_src,
-                            p_t[k], cnt_ratio, n_gen, p_rank, p_share, p_ent,
-                            p_norm, n_longer, p_max_longer,
-                            p_max_longer - p_t[k],
-                            p_argmax, srem, tl_ratio, t_chars_cov,
-                            is_prefix_top, pcover, wshare, wshare_gap
-                        }
-                    end
-                    local oks, scv = pcall(llm.ltr_score, rows)
-                    if oks and type(scv) == "table" and #scv == #items then
-                        ltr_sc = scv
-                    end
-                end
-                if ltr_sc then
-                    _G.llm_ltr_used = true
-                    -- 模型分数降序（同分保原输入序）；置顶候选仍在最前
-                    local idx = {}
-                    for k = 1, #items do idx[k] = k end
-                    table.sort(idx, function(a, b)
-                        if ltr_sc[a] ~= ltr_sc[b] then
-                            return ltr_sc[a] > ltr_sc[b]
-                        end
-                        return a < b
-                    end)
-                    local ord = {}
-                    for _, x in ipairs(pinned) do ord[#ord + 1] = x end
-                    for _, k in ipairs(idx) do ord[#ord + 1] = items[k].c end
-                    out = ord
-                else
                     -- 层间顺序不变：span 降序 → 精确在联想前 → 单字整读层在前。
                     -- 层内（2026-12-10 方案 A，源码 12.13-4 生效链同构）：
                     -- istop（beam 首选恒层内第一）→ cov（CE 证据）降序 →
@@ -3701,6 +3420,17 @@ return function(translation, env)
                     -- 已知偏差：源码单 token CE1 取 ctx 根行恒零成本，
                     -- 插件经批 decode（多数单 token 已是路径前缀走免费行）。
                     local top_text = (beam_dbg and beam_dbg.text) or ""
+                    -- 2026-12-14 用户令（源码同构）：**无上文不算 CE**——上文
+                    -- ≤1 字时统一规则退化成「。」锚 = 没有上文，此时 CE 算的是
+                    -- P(字|。) 的句首分布；按方案真实显示形态（t2s 繁→简）实测
+                    -- 引擎序更好（93 码 top1 82→86）。无上文 → cov 全 0 →
+                    -- 单字层 = 引擎序；有上文才用 CE。
+                    -- A/B：RIME_LLM_SENT_NOC_CE=1 恢复旧行为。
+                    local ctx_len = (utf8 and utf8.len and utf8.len(context))
+                        or #context
+                    local ctx_useful = ctx_len > 1
+                    local noc_ce = os.getenv("RIME_LLM_SENT_NOC_CE") == "1"
+                    local ce_ok = ctx_useful or noc_ce
                     local freece_on = os.getenv("RIME_LLM_SENT_FREECE") ~= "0"
                     local ce_steps =
                         tonumber(os.getenv("RIME_LLM_SENT_CESTEPS") or "3") or 3
@@ -3710,7 +3440,7 @@ return function(translation, env)
                         tonumber(os.getenv("RIME_LLM_SENT_CE_MAXQ") or "32")
                         or 32
                     if ce_maxq < 0 then ce_maxq = 0 end
-                    if freece_on and llm and llm.score and #items > 0 then
+                    if freece_on and ce_ok and llm and llm.score and #items > 0 then
                         local texts, tset = {}, {}
                         for _, x in ipairs(items) do
                             local t = x.c.text
@@ -3790,13 +3520,8 @@ return function(translation, env)
                         -- istop 等价于 beam 侧闭合标点先验（字频代理），去掉会
                         -- 退回纯 CE1 的「句首字」偏置（fu 福→弗）。保留为调试
                         -- 标签 `*`。
-                        if a.nch == 1 and b.nch == 1 then
-                            local ai = (top_text ~= "" and a.c.text == top_text)
-                                       and 1 or 0
-                            local bi = (top_text ~= "" and b.c.text == top_text)
-                                       and 1 or 0
-                            if ai ~= bi then return ai > bi end
-                        end
+                        -- istop（beam 首选句）已退出排序（2026-12-14 源码同批）：
+                        -- 无上文不吃 CE 直接引擎序，有上文由带上文的 CE 决定。
                         local ac = (a.cov == 1) and 1 or 0
                         local bc = (b.cov == 1) and 1 or 0
                         if ac ~= bc then return ac > bc end
@@ -3839,7 +3564,6 @@ return function(translation, env)
                     for _, x in ipairs(pinned) do ord[#ord + 1] = x end
                     for _, x in ipairs(items) do ord[#ord + 1] = x.c end
                     out = ord
-                end
             end
         end
         -- 67890 菜单过滤（2026-12-13 用户定案，源码版同构，RIME_LLM_PKEYS=0

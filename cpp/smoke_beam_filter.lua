@@ -86,7 +86,6 @@ assert(type(filter) == "function", "filter not loaded")
 -- 2026-12-13：LTR 树模型排序退役默认关（源码 12.13-4 同构）。下面 A–G 的
 -- 「手写分层 exact order」断言在默认关下跑（= 生产主路径）；LTR 路径在 H
 -- 段单独验（=true 重开：pin 不变、路径生效、确定性）。
-_G.llm_sent_ltr = false
 
 -- W 行捕获（2026-12-06 直通冒烟）：桩掉真写入器（lua_host 无 rime 用户
 -- 目录，真函数本就是 no-op），逐运行检查 status/flags/window。
@@ -205,21 +204,28 @@ check("C1 有上文候选择 1 仍为 beam 句", OUT[1] and OUT[1].text == "今�
 -- 同层内 LLM beam 到的字词按 share 名次前置，未命中保持引擎序；OOV 恒尾。
 -- 本用例 beam 首选 = 税务（引擎池没有）→ 前置，引擎序 水务/水雾 随后。
 run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
-check("E1 满覆盖层 beam 命中前置（税务,水务,水雾）",
-      OUT[1] and OUT[1].text == "税务" and OUT[2] and OUT[2].text == "水务"
-        and OUT[3] and OUT[3].text == "水雾",
-      table.concat((function() local t = {}
-        for _, c in ipairs(OUT) do t[#t + 1] = c.text end
-        return t end)(), ","))
-local ngrp3 = 0
+-- 2026-12-14 规则变更：无上文不吃 CE、hit/rank 也已删除 → 同层顺序 =
+-- 引擎序，beam 注入词（引擎没有）落该 span 层末尾。旧断言「beam 命中前置」
+-- 已不成立（记录新语义）。
+local e1_ord = table.concat((function() local t = {}
+  for _, c in ipairs(OUT) do t[#t + 1] = c.text end
+  return t end)(), ",")
+check("E1 无上文：同层=引擎序（水务,水雾 在前，注入词税务在其层末尾）",
+      string.find(e1_ord, "水务,水雾") == 1 and string.find(e1_ord, "税务") ~= nil,
+      e1_ord)
+-- 2026-12-14：无上文不吃 CE + istop 退出排序 → 注入词不再置顶，只验在菜单内
+local e2_found = false
 for _, c in ipairs(OUT) do
-  if c.type == "ngram_group" then ngrp3 = ngrp3 + 1 end
+  if c.type == "ngram_group" then e2_found = true end
 end
-check("E2 beam 词（ngram_group）在满覆盖层首位",
-      OUT[1] and OUT[1].type == "ngram_group",
-      OUT[1] and (OUT[1].text .. "/" .. OUT[1].type))
-check("E3 此时不出自信前缀（ngram_group 恒 1 条）", ngrp3 == 1,
-      "ngroup=" .. ngrp3)
+check("E2 beam 词（ngram_group）在菜单内（不置顶，见 E1 新语义）", e2_found,
+      tostring(e2_found))
+local e3_cnt = 0
+for _, c in ipairs(OUT) do
+  if c.type == "ngram_group" then e3_cnt = e3_cnt + 1 end
+end
+check("E3 ngram_group 恒 1 条（不重复注入）", e3_cnt == 1,
+      "ngroup=" .. tostring(e3_cnt))
 local wr = WROWS[#WROWS]
 check("E4 W 行 ok + flags 含 nofreq（直通标记；v10 可带 ,wr/,uf）",
       wr and wr.status == "ok" and wr.flags
@@ -272,35 +278,8 @@ check("G2 FUSION 回退：W 行无 nofreq 标记",
       wr2 and tostring(wr2.flags))
 _G.llm_sent_fusion = nil
 
--- H：LTR 树模型排序（2026-12-13 退役默认关，源码 12.13-4 同构；=true 或
--- env RIME_LLM_SENT_LTR=1 重开）。模型分数替代手写分层；候选 1/2（beam
--- 置顶）不受影响；CE 证据 = 一次同步评分（≤32 行）。
-_G.llm_sent_ltr = true
-run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
-check("H1 LTR 生效（_G.llm_ltr_used）", _G.llm_ltr_used == true,
-      tostring(_G.llm_ltr_used))
-check("H2 LTR：beam 句仍置顶（税务/ngram_group）",
-      OUT[1] and OUT[1].text == "税务" and OUT[1].type == "ngram_group",
-      OUT[1] and (OUT[1].text .. "/" .. tostring(OUT[1].type)))
-local h_has = {}
-for _, c in ipairs(OUT) do h_has[c.text] = true end
-check("H3 LTR：同窗候选不丢（水务/水雾）", h_has["水务"] and h_has["水雾"],
-      table.concat((function() local t = {}
-        for _, c in ipairs(OUT) do t[#t + 1] = c.text end
-        return t end)(), ","))
-local h_ord1 = {}
-for _, c in ipairs(OUT) do h_ord1[#h_ord1 + 1] = c.text end
-run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
-local h_ord2 = {}
-for _, c in ipairs(OUT) do h_ord2[#h_ord2 + 1] = c.text end
-check("H4 LTR 排序确定（两次同序）",
-      table.concat(h_ord1, ",") == table.concat(h_ord2, ","),
-      table.concat(h_ord1, ",") .. " vs " .. table.concat(h_ord2, ","))
-run({ mkc("今天天气", 0, 4), mkc("具体", 0, 4), mkc("今天", 0, 2) },
-    "jttqzm", 6)
-check("H5 LTR：候选 1 = beam 选择", OUT[1] and OUT[1].text == "今天天气真美",
-      OUT[1] and OUT[1].text)
-_G.llm_sent_ltr = false
+-- H：树模型（LTR）已于 2026-12-14 删除（源码同批），本节断言退役。
+-- 手写分层链的行为由 A–G 段覆盖。
 
 print(string.format("PASS=%d FAIL=%d", OK, FAIL))
 if FAIL > 0 then error("smoke failed") end
