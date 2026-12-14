@@ -1071,10 +1071,20 @@ static void load_model_async() {
         // [0..63] 分区（ctx seq 0 / worker 1..62 / 整句基座 63），beam 分区
         // [64..255]；两池合一省 ~98MB KV。g_n_ctx/g_n_seq_max 保留为 CE
         // 分区内的行为参数，不再是 context 参数。
+        // 2026-12-14 与源码版同步：seq 池默认 768（一次性全句 b10 在 256
+        // 池会耗尽丢假设；mirror LLAMA_MAX_SEQ 已抬 1024，kv_unified 下
+        // KV 只随 n_ctx 走，加 seq 只增元数据）。env RIME_LLM_SEQ_MAX
+        // [256,1024] 覆盖——须与 llm_beam.cc kMaxSeqs_rt 同值。
         cparams.n_ctx           = 4096;
         cparams.n_threads       = n_thr;
         cparams.n_threads_batch = n_thr;
-        cparams.n_seq_max       = 256;
+        {
+            const char *sq = getenv("RIME_LLM_SEQ_MAX");
+            int n = (sq && *sq) ? atoi(sq) : 768;
+            if (n < 256) n = 256;
+            if (n > 1024) n = 1024;
+            cparams.n_seq_max   = n;
+        }
         // KV 统一池（2026-11-28）：llama 默认 kv_unified=false 把多 seq 批
         // 逐序列拆成独立 ubatch，每行独立付一遍全部权重（实测 marginal
         // 9.1ms/行）；unified 后 6.2ms/行（5 线程）、4.5ms/行（8 线程），
@@ -3069,6 +3079,22 @@ static int lua_plan_commit(lua_State * L) {
     return 1;
 }
 
+// Chime 词表 unk 的 token id（2026-12-14 单字排序，与源码 llm_filter 同构）：
+// 按词面 "<unk>" 识别一次并缓存（Chime 实际 id=1 但 unk 属性位没标——
+// 12.05-3 段显守卫同源问题）。查不到（非 Chime 词表/未加载）返回 -1。
+static llama_token unk_token_id() {
+    static llama_token id = [] {
+        if (!g_vocab) return (llama_token)-1;
+        const int n = llama_vocab_n_tokens(g_vocab);
+        for (int t = 0; t < n; t++) {
+            const char * s = llama_vocab_get_text(g_vocab, (llama_token)t);
+            if (s && strcmp(s, "<unk>") == 0) return (llama_token)t;
+        }
+        return (llama_token)-1;
+    }();
+    return id;
+}
+
 static int lua_score(lua_State * L) {
     if (!g_loaded.load()) {
         if (!g_loading.load()) load_model_async();
@@ -3117,6 +3143,19 @@ static int lua_score(lua_State * L) {
     }
     // 锁已释放：补跑被延迟的 prepare（2026-11-18）
     retry_pending_prepare();
+
+    // unk 候选置哨兵（2026-12-14 用户令「单字排序」，源码 llm_filter 同构）：
+    // 词表外字 tokenize 成 unk（单 token），CE1(unk) 恒定且低于常用字（实测
+    // luna kuan：髖寛窾梡 全 9.32 < 宽 11.23）——CE 升序键会把词表外字顶到
+    // 常用字前面（宽被埋两页外）。词表外 = LM 无法判字 → 无证据：lua 侧
+    // `v > -1e9` 检查自然跳过（cov=0，保持引擎原序）。
+    {
+        const llama_token unk = unk_token_id();
+        if (unk >= 0)
+            for (size_t i = 0; i < cand_ids.size(); i++)
+                for (llama_token t : cand_ids[i])
+                    if (t == unk) { scores[i] = -1e9; break; }
+    }
 
     // 按分数降序排列
     std::vector<int> order(scores.size());
@@ -3743,6 +3782,32 @@ static int lua_beam_uf_now(lua_State *L) {
   return 0;
 }
 
+// llm.reset_cache() → bool（2026-12-13 反引号全量重算键，源码版 12.13-7
+// 同构）：Beam::ResetCache 弃增量缓存与 seq 池——处理器反引号分支置
+// _G.llm_rebeam_pending，filter 消费时先 reset 再以 beam8 跑本键，下一键
+// 正常束宽自动冷跑一次。Beam::ResetCache 自持 ctx_mu 锁（llm_beam.cc），
+// 无并发推理时调用安全（filter 在 beam 入口先 async_cancel）。
+int lua_reset_cache(lua_State *L) {
+  rime_llm_beam::Beam::Instance().ResetCache();
+  lua_pushboolean(L, rime_llm_beam::Beam::Instance().ready() ? 1 : 0);
+  return 1;
+}
+
+// llm.supports_reading(text, slice) → bool（2026-12-14 同步源码版，单字排序）
+//   beam 读音表里 text 能否读成 code slice（全拼相等 / 音节拼接前缀 / 首字母
+//   缩写）。lua 层内 CE 证据门用：引擎 dict 的 0% 权重读音（luna 还 xuan）
+//   在 beam 表里读不出 → 不发 CE 证据（否则 CE1 只看字频会把 还 顶到前面）。
+//   表里没有该文本 / 模型未就绪 → true（不拦，保持旧行为）。
+int lua_supports_reading(lua_State *L) {
+  const char *text = luaL_checkstring(L, 1);
+  const char *slice = luaL_optstring(L, 2, "");
+  lua_pushboolean(L,
+                  rime_llm_beam::Beam::Instance().SupportsReading(text, slice)
+                      ? 1
+                      : 0);
+  return 1;
+}
+
 // llm.beam_sentences(code, ctx) → 表 或 nil（2026-12-03 统一整句模式；
 // 2026-12-04 Step B 前缀交接 + OOV 词边界候选）
 //   候选 1 = beam 首选满句；候选 2 由 Lua 侧决定（全自信时第二句 / 不全
@@ -3783,6 +3848,10 @@ int lua_beam_sentences(lua_State *L) {
   // 束宽配置（2026-12-07 sent_beam 配置项）：可选第 4 参表 {beam=N}——
   // lua 读 schema llm_rerank/sent_beam（钳 [4,8]）传入，Run 前 SetBeam
   //（增量缓存键 cache.beam 使变宽自动冷跑）。缺省保持 Init 的 env/8。
+  // 2026-12-14 纠错并入全量重算（源码版同构）：opts.corr = true 时 Run 前
+  // SetCorrection(true)，函数退出（含失败路径）经 RAII 恢复 false——编辑边
+  // 只作用于本次重算，按键路径保持零编辑边。形码由 lua 侧判定不传。
+  bool rb_corr = false;
   if (lua_istable(L, 4)) {
     lua_getfield(L, 4, "beam");
     if (lua_isnumber(L, -1)) {
@@ -3791,7 +3860,14 @@ int lua_beam_sentences(lua_State *L) {
         rime_llm_beam::Beam::Instance().SetBeam(b);
     }
     lua_pop(L, 1);
+    lua_getfield(L, 4, "corr");
+    if (lua_isboolean(L, -1)) rb_corr = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
   }
+  if (rb_corr) rime_llm_beam::Beam::Instance().SetCorrection(true);
+  struct CorrRestore {
+    ~CorrRestore() { rime_llm_beam::Beam::Instance().SetCorrection(false); }
+  } corr_restore;
   // Step B + 预计划 + 合批 Run：同一把 g_mutex 连续覆盖 seq_cp 与 decode
   //（否则 worker 的评分尾清理可能擦掉刚 cp 的 KV）。
   std::vector<uint32_t> beam_ids;
@@ -4157,6 +4233,9 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     lua_pushcfunction(L, lua_now_ms);
     lua_setfield(L, -2, "now_ms");
 
+    lua_pushcfunction(L, lua_supports_reading);
+    lua_setfield(L, -2, "supports_reading");
+
     lua_pushcfunction(L, lua_prepare);
     lua_setfield(L, -2, "prepare");
 
@@ -4233,6 +4312,10 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     // 方案词典自动读音推导（2026-12-04）：带调/方言/形码首键自动换表
     lua_pushcfunction(L, lua_dict_lex);
     lua_setfield(L, -2, "dict_lex");
+
+    // 增量缓存重置（2026-12-13 反引号全量重算键消费端）
+    lua_pushcfunction(L, lua_reset_cache);
+    lua_setfield(L, -2, "reset_cache");
 
     // 非规范形改写表（2026-12-08）：与词典推导解耦，按方案一次性装载
     lua_pushcfunction(L, lua_set_rewrites);

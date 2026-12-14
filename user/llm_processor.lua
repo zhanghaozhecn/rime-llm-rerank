@@ -729,9 +729,139 @@ local function run_pending_confirm(env)
 end
 _G.llm_run_pending_confirm = run_pending_confirm   -- 冒烟/排障入口
 
+-- ═══ 67890 长度键（2026-12-13，源码版 llm_pkeys.cc 同构）═══
+-- 快照由 llm_filter.lua 整句 beam 落地时写入 _G.llm_pkeys_snap（首选句 +
+-- 逐字码字节偏移 + 代次）；本文件只做按键判定与部分提交。数字 6/7/8/9/0
+-- = 提交首句前 6-10 字（数字 > 句长钳整句）；门：无修饰键、快照代次新鲜、
+-- 输入未变、槽 1 候选 == 快照首选句（其它候选置顶时不劫持）。提交 = 临时
+-- 单候选菜单 + ConfirmCurrentSelection（Segment::Close 按候选 end() 缩段，
+-- 剩余码重组句——与词选择同一条提交路径；该菜单随段关闭即弃）。
+local function pkeys_utf8_nchars(s)
+    local n = 0
+    for i = 1, #s do
+        local b = s:byte(i)
+        if b < 0x80 or b >= 0xC0 then n = n + 1 end
+    end
+    return n
+end
+local function pkeys_utf8_bytes_of(s, k)
+    local pos, ci = 0, 0
+    while pos < #s and ci < k do
+        ci = ci + 1
+        pos = pos + 1
+        while true do
+            local b = s:byte(pos + 1)
+            if not b or b < 0x80 or b >= 0xC0 then break end
+            pos = pos + 1
+        end
+    end
+    return pos
+end
+local function pkeys_commit(env, k)
+    local snap = _G.llm_pkeys_snap
+    if type(snap) ~= "table" or type(snap.top) ~= "string"
+            or snap.top == "" then return false end
+    if snap.gen ~= (_G.llm_pkeys_gen or 0) then return false end
+    local ctx = env and env.engine and env.engine.context
+    if not ctx or not ctx:is_composing() then return false end
+    if (ctx.input or "") ~= (snap.input or "") then return false end
+    local comp = ctx.composition
+    local seg = comp and comp:back()
+    if not seg then return false end
+    local menu = seg.menu
+    if not menu then return false end
+    local okn, n = pcall(function() return menu:prepare(1) end)
+    if not okn or type(n) ~= "number" or n <= 0 then return false end
+    local okf, first = pcall(function() return menu:get_candidate_at(0) end)
+    if not okf or not first or first.text ~= snap.top then return false end
+    local off = snap.off
+    local nchars = (type(off) == "table") and (#off - 1) or 0
+    if nchars <= 0 then return false end
+    -- 快照完整性：末偏移必须恰为首选句文本字节数
+    if pkeys_utf8_bytes_of(snap.top, nchars) ~= #snap.top then
+        return false
+    end
+    local ke = k < nchars and k or nchars   -- 数字 > 句长 → 钳整句
+    local off_end = off[ke + 1]             -- off[1] = 0
+    if not off_end or off_end <= 0 then return false end
+    local abs_end = seg.start + off_end
+    if abs_end <= seg.start or abs_end > seg._end then return false end
+    local txt = snap.top:sub(1, pkeys_utf8_bytes_of(snap.top, ke))
+    local ctor = _G.Candidate
+    if not ctor then return false end
+    local okc, cand = pcall(ctor, "llm_pkeys", seg.start, abs_end, txt, "")
+    if not okc or not cand then return false end
+    -- 临时单候选菜单（librime-lua 无 FifoTranslation → Translation 协程
+    -- 翻译器等价）
+    local okm = pcall(function()
+        local tr = Translation(function()
+            coroutine.yield(cand)
+        end)
+        local m = Menu()
+        m:add_translation(tr)
+        seg.menu = m
+        seg.selected_index = 0
+    end)
+    if not okm then return false end
+    local okq = pcall(function() ctx:confirm_current_selection() end)
+    return okq and true or false
+end
+_G.llm_pkeys_commit = pkeys_commit   -- 冒烟/排障入口
+
 local function processor(key, env)
     if key:release() then return 2 end
     run_pending_confirm(env)   -- 新键进入前执行上一轮挂起的软确认
+
+    -- ═══ 反引号全量重算 + 67890 长度键（2026-12-13，源码版 llm_pkeys 同构）═══
+    -- 本处理器在 processors 最前（安装器保证，speller 之前），两类键先于
+    -- 其它组件受理；不受理时原样放行（标点/隔音等其它组件处理）。
+    do
+        local kc = key.keycode
+        if kc == 0x60 and not key:ctrl() and not key:alt() then
+            -- `` ` `` = beam8 全量重算并替换候选 1/2 句（2026-12-14 用户令
+            -- **默认关**，RIME_LLM_REBEAM=1 / _G.llm_rebeam=true 显式开启
+            -- ——价值分析：错误句条件命中率 ~10%（wiki），同键位成本的候选
+            -- 2 选择（21% 必成）与 67890 前缀提交期望收益更高）：组合态 ∧
+            -- 整句模式 ∧ 模型就绪才受理。同码 set_input 不重译
+            -- （Segmentation::Reset 保留 kGuess 段）→ 末段先打回 kVoid
+            -- 强制重翻译；filter 消费 _G.llm_rebeam_pending 跑 beam8。
+            if (_G.llm_rebeam == true)
+                    or os.getenv("RIME_LLM_REBEAM") == "1" then
+                local ctx = env.engine.context
+                local composing = ctx and ctx:is_composing()
+                local ready = false
+                if composing and llm_prep and llm_prep.is_ready then
+                    local okr, rd = pcall(llm_prep.is_ready)
+                    ready = okr and rd == true
+                end
+                local sent = false
+                if ready then
+                    pcall(function()
+                        sent = env.engine.schema.config
+                            :get_bool("llm_rerank/sentence_mode") == true
+                    end)
+                end
+                if composing and ready and sent then
+                    local comp = ctx.composition
+                    local seg = comp and comp:back()
+                    if seg then
+                        pcall(function() seg.status = "kVoid" end)
+                        pcall(function() ctx.input = ctx.input end)
+                        _G.llm_rebeam_pending = true
+                        return 1   -- kAccepted
+                    end
+                end
+            end
+        else
+            local digit = ({ [0x36] = 6, [0x37] = 7, [0x38] = 8,
+                             [0x39] = 9, [0x30] = 10 })[kc]
+            if digit and not key:ctrl() and not key:alt()
+                    and os.getenv("RIME_LLM_PKEYS") ~= "0"
+                    and pkeys_commit(env, digit) then
+                return 1   -- kAccepted
+            end
+        end
+    end
 
     -- 当前方案 ID（2026-11-22 按方案分文件夹）：每键刷新，账本/日志按方案
     -- 选子目录；切方案时 stats_ensure_schema 落盘旧账本并载入新账本

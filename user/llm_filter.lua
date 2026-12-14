@@ -287,9 +287,11 @@ local cfg = {
     -- 2026-12-07 用户令字词回归 CE1-3（尾锚 3，与整句同式），再补上所有
     -- CE 免费候选（1 token 或所需前缀行已算）。旧键
     -- ce_budget / max_candidates 只兼容读取、不再映射语义。
-    -- 2026-12-10 用户令：字词固定 20 行/步（CE2+CE3 两步，CE1 免费），
+    -- 2026-12-10 用户令：字词固定行/步并退出配置面（CE1-3 三步，CE1 免费），
     -- ce_cands 退出配置面；方案残留旧行读取端忽略。
-    ce_cands         = 20,
+    -- 2026-12-13 用户令（源码 12.13-4）：预算 20→32（与整句补算队列帽同量；
+    -- 每步批 decode 成本与行数弱相关，预算外全走免费行）。
+    ce_cands         = 32,
     cpu_cores        = nil,  -- nil = 不设置，走 C++ 默认（固定 4，bench_threads 实测后可配）
     debug_fusion     = false, -- true = 逐候选融合明细写 rime_llm_debug.txt (诊断用)
     xingma           = false, -- 形码方案（2026-12-08）：关词典繁→简归一化（码由
@@ -934,15 +936,17 @@ local function init_config(env)
         -- 旧键不生效（字词恒 20 行/步）
     end
     -- 组句束宽（2026-12-07 sent_beam 配置项，用户定案）：整句模式 beam
-    -- 宽度，钳 [4,8]，缺键回落 env RIME_LLM_SENT_BEAM → 6（2026-12-07
-    -- 用户定案默认 6；config 优先，env 留作 A/B 旋钮）。直通后整句唯一
-    -- LLM 成本 = beam，宽度即性价比。
+    -- 宽度，缺键回落 env RIME_LLM_SENT_BEAM → 4（2026-12-13 用户令默认 4；
+    -- config 优先，env 留作 A/B 旋钮）。直通后整句唯一 LLM 成本 = beam。
+    -- 2026-12-14：读入钳 [4,8]→[4,32]（与源码 schema 读入层钳位修复同步；
+    -- 束宽扫描实证源码 [4,8] 残留曾把 b12/b16 静默钳回 8；GUI 参数行仍钳
+    -- [4,8]，写盘值不会超）
     v = sc:get_int("llm_rerank/sent_beam")
-    if v and v >= 4 and v <= 8 then
+    if v and v >= 4 and v <= 32 then
         cfg.sent_beam = v
     else
         local eb = tonumber(os.getenv("RIME_LLM_SENT_BEAM") or "")
-        cfg.sent_beam = (eb and eb >= 1 and eb <= 32) and eb or 6
+        cfg.sent_beam = (eb and eb >= 1 and eb <= 32) and eb or 4
     end
     v = sc:get_int("llm_rerank/cpu_cores")
     if v then cfg.cpu_cores = v end
@@ -2679,10 +2683,37 @@ function pg_dyn_pick(gen, ce3map, win, ctx_chars, all, seg_start, seg_end)
 end
 _G.llm_prefix_dyn_pick = pg_dyn_pick
 
+-- UTF-8 助手（2026-12-13 67890 长度键）：字符数 / 前 k 字符的字节长度。
+-- 续字节（0x80..0xBF）不计；与源码版 utf8_len / byte_offset_of_char 同口径。
+local function pkeys_nchars(s)
+    local n = 0
+    for i = 1, #s do
+        local b = s:byte(i)
+        if b < 0x80 or b >= 0xC0 then n = n + 1 end
+    end
+    return n
+end
+local function pkeys_bytes_of(s, k)
+    local pos, ci = 0, 0
+    while pos < #s and ci < k do
+        ci = ci + 1
+        pos = pos + 1
+        while true do
+            local b = s:byte(pos + 1)
+            if not b or b < 0x80 or b >= 0xC0 then break end
+            pos = pos + 1
+        end
+    end
+    return pos
+end
 
 -- === Filter ===
 return function(translation, env)
     _G.llm_debug_flush()   -- 上一事件残留缓冲落盘（2026-11-27 每键合并兜底）
+    -- 67890 快照代次（2026-12-13，源码版 g_pkeys_gen 同构）：每次过滤调用
+    -- bump，beam 落地时快照带回本代次——数字键只认代次相符的快照，
+    -- 任何重翻译都使旧快照失效，直到下一次 beam 重新落地。
+    _G.llm_pkeys_gen = (_G.llm_pkeys_gen or 0) + 1
     -- 每次调用都从 schema 读取 enabled，确保重新部署后立即生效
     local sc = env.engine.schema.config
     local enabled = sc:get_bool("llm_rerank/enabled") or false
@@ -2839,6 +2870,8 @@ return function(translation, env)
         end
     end
     local beam_ok = false  -- 本键 beam 出了句（含不置顶的短码满覆盖词台）
+    local rebeam_used = false  -- 本键消费了反引号全量重算（W flags rb）
+    local rebeam_corr = false  -- 本次重算启用了纠错编辑边（W flags rbc）
     -- 直通分支的调试数据源（2026-12-07）：beam 结果 br 在上面的 pcall 块里
     -- 是局部的，engine_order 直通分支拿不到 → 提到这一层供 L/B 行发射。
     local beam_dbg = nil
@@ -2874,8 +2907,27 @@ return function(translation, env)
         if llm.beam_uf_now then
             pcall(llm.beam_uf_now, _G.user_freq_tick or 0)
         end
+        -- 全量重算消费（2026-12-13，源码版同构；2026-12-14 用户令束宽
+        -- 8→**10**）：处理器反引号分支置 _G.llm_rebeam_pending → 本键
+        -- beam10 + ResetCache（弃增量缓存与 seq 池，全量重搜），下一键
+        -- 正常传默认束宽自动冷跑一次。需大池（cpp 池已同步默认 768，
+        -- env RIME_LLM_SEQ_MAX [256,1024] 覆盖）。
+        -- 纠错并入全量重算（2026-12-14 用户令，源码版同构）：一次性重算
+        -- 开编辑边（邻键替换/换位，12-09 通道），Run 后 C++ RAII 恢复——
+        -- 按键路径零编辑边。RIME_LLM_REBEAM_CORR=0 关；形码不启用。
+        local beam_n = cfg.sent_beam or 4
+        local beam_corr = false
+        if _G.llm_rebeam_pending then
+            _G.llm_rebeam_pending = nil
+            rebeam_used = true
+            beam_n = 10
+            local e = os.getenv("RIME_LLM_REBEAM_CORR")
+            beam_corr = (not (e and e ~= "" and e == "0")) and not cfg.xingma
+            rebeam_corr = beam_corr
+            if llm.reset_cache then pcall(llm.reset_cache) end
+        end
         local okb, br = pcall(llm.beam_sentences, code, context, cand_txts,
-                              { beam = cfg.sent_beam or 6 })
+                              { beam = beam_n, corr = beam_corr })
         if okb and type(br) == "table" and br.sentences and br.sentences[1]
                 and ctor then
             beam_ok = true
@@ -2896,15 +2948,61 @@ return function(translation, env)
             for si = 1, #(br.sentences or {}) do
                 beam_dbg.sent_texts[si] = br.sentences[si].text or ""
             end
-            local function mk(end_off, text, words)
+            -- 67890 快照（2026-12-13，源码版 g_pkeys_input/top/off 同构）：
+            -- 首选句 + 逐字码字节偏移——词终点精确（beam 词路径），多字词
+            -- 内部用音节 DP 切分（syll_split 字数约束，与源码 ngram_syll_dp
+            -- 字数约束同口径；DP 失败只有词终点可用，切进该词的数字钳到词
+            -- 起点）。代次 = 本键 Apply 代次，任何重翻译自动失效。
+            if pkeys_nchars and top.text and top.text ~= "" then
+                local offs = { 0 }
+                local prev = 0
+                local sylt = syll_chars_table()
+                for _, w in ipairs(top.words or {}) do
+                    local we = tonumber(w.e)
+                    if we and we > prev and we <= #code then
+                        local nch = pkeys_nchars(w.w or "")
+                        if nch > 1 and sylt then
+                            local lens = syll_split(code:sub(prev + 1, we),
+                                                    sylt, nch)
+                            if lens and #lens == nch then
+                                local p2 = prev
+                                for _, l in ipairs(lens) do
+                                    p2 = p2 + l
+                                    if p2 > prev and p2 < we then
+                                        offs[#offs + 1] = p2
+                                    end
+                                end
+                            end
+                        end
+                        offs[#offs + 1] = we
+                        prev = we
+                    end
+                end
+                local inp = ""
+                pcall(function()
+                    inp = env.engine.context.input or ""
+                end)
+                _G.llm_pkeys_snap = { input = inp, top = top.text,
+                                      gen = _G.llm_pkeys_gen, off = offs }
+            end
+            -- 组句候选 comment = 该句概率（2026-12-14 用户令，源码版同构）——
+            -- "98.6%" 样式；sp 缺失/越界 = 空串不显示。
+            local function fmt_pct(p)
+                if type(p) ~= "number" or p < 0 or p > 1.0001 then
+                    return ""
+                end
+                return string.format("%.1f%%", p * 100)
+            end
+            local function mk(end_off, text, words, pct)
                 if type(text) ~= "string" or text == "" or end_off <= 0
                         or end_off > #code then return nil end
                 local c = ctor("ngram_group", seg_start, seg_start + end_off,
-                               text, "")
+                               text, pct or "")
                 if not c then return nil end
                 return { cand = c, text = text, words = words or {} }
             end
-            local b1 = mk(#code, top.text, top.words)
+            local b1 = mk(#code, top.text, top.words,
+                          fmt_pct(type(br.sp) == "table" and br.sp[1] or nil))
             if b1 and has_full_word then
                 -- 满覆盖词存在：不置顶、不出前缀。同文本（非 sentence）候选
                 -- 已在引擎列表 → 不重复注入；否则补一条，照常进准入/CE/融合/
@@ -2925,52 +3023,59 @@ return function(translation, env)
                 if not dup then merged[#merged + 1] = b1.cand end
                 all = merged
             elseif b1 then
-                -- 候选槽位（2026-12-10 用户令，与源码版 RIME_LLM_SENT_SLOTS
-                -- 同构）：竖排候选框下不再限制长句；默认 3sp = top + 第二句
-                -- + 自信前缀。离线标定（69 句失败集）2p steps198/act203 →
-                -- 3sp 129/135；3ps 步数同但选第二句名次 +1，故默认 3sp。
-                -- _G.llm_sent_slots 可覆盖（1/2p/2s/3sp/3ps）。
-                local mode = _G.llm_sent_slots or "3sp"
-                local tau = tonumber(_G.llm_sent_c2_tau) or 0.0
+                -- 候选槽位（2026-12-13 用户定案，源码版 12.13-1 同构）：
+                -- **放弃自信前缀槽**——槽3 在防冗余条件下 215 步仅出场 1 次；
+                -- 6-10 字提交由 67890 长度键接管 → 槽3/τ 规则退役，默认档 =
+                -- 2sn（首句 + 第二句；第二句缺失不回退前缀）。旧前缀档
+                -- （2p/3ps/3sp）语义并入 2s/2sn；实验档 1/2s/3ss/3sc 保留。
+                -- RIME_LLM_SENT_SLOTS / _G.llm_sent_slots 可覆盖。
+                local mode = _G.llm_sent_slots
+                        or os.getenv("RIME_LLM_SENT_SLOTS") or "2sn"
+                local tau = tonumber(_G.llm_sent_c2_tau)
+                        or tonumber(os.getenv("RIME_LLM_SENT_C2_TAU")) or 0.01
+                -- 候选 2 显示门（2026-12-14 用户令，源码版同构；同日修订取
+                -- **第二句自身概率**）：第二句概率 < 1% = 束搜索的边缘假设
+                --（首选句近满信时尤甚），正是「不合理第二句」的主体 → 不
+                -- 显示；≥ 1% 才放。env `RIME_LLM_SENT_C2_TAU` / _G 同名覆盖
+                --（0 = 恒显示旧行为）。
+                local c2_ratio = tonumber(os.getenv("RIME_LLM_SENT_C2_RATIO"))
+                        or 1e9   -- 默认关（p2/p1 ≤ 1）
                 local s2 = br.sentences and br.sentences[2]
-                local p2 = (type(br.sp) == "table" and br.sp[2]) or 0.0
+                local p2n = type(br.sp) == "table" and br.sp[2] or nil
+                local p1 = (type(br.sp) == "table" and br.sp[1]) or 0.0
+                local p2 = p2n or 0.0
                 local sec_ok = type(s2) == "table" and type(s2.text) == "string"
                         and s2.text ~= "" and s2.text ~= b1.text
-                        and p2 >= tau
-                local pfx_ok = (not br.full_confident)
-                        and type(br.prefix) == "string" and br.prefix ~= ""
-                        and (br.prefix_end or 0) > 0
-                        and br.prefix_end < #code
+                        and (p2 >= tau or (p1 > 0.0 and p2 >= c2_ratio * p1))
+                local s3 = br.sentences and br.sentences[3]
+                local s3_ok = type(s3) == "table" and type(s3.text) == "string"
+                        and s3.text ~= "" and s3.text ~= b1.text
+                local s3_tau = tonumber(os.getenv("RIME_LLM_SENT_S3_TAU")) or 0.0
+                local p3n = type(br.sp) == "table" and br.sp[3] or nil
+                local p3 = p3n or 0.0
                 local slots = {}
                 local function push_second()
                     if not sec_ok then return end
-                    local sc = mk(#code, s2.text, s2.words)
+                    local sc = mk(#code, s2.text, s2.words, fmt_pct(p2n))
                     if sc then slots[#slots + 1] = sc end
                 end
-                local function push_prefix()
-                    if not pfx_ok then return end
-                    -- 最长自信（严格）前缀——按词路径裁剪
-                    local pw = {}
-                    for _, w in ipairs(top.words or {}) do
-                        if type(w.e) ~= "number" or w.e > br.prefix_end then
-                            break
-                        end
-                        pw[#pw + 1] = w
-                    end
-                    local sc = mk(br.prefix_end, br.prefix, pw)
+                local function push_third()
+                    if not s3_ok then return end
+                    local sc = mk(#code, s3.text, s3.words, fmt_pct(p3n))
                     if sc then slots[#slots + 1] = sc end
                 end
-                if mode == "2p" then
-                    push_prefix()
-                elseif mode == "2s" then
+                if mode == "1" then
+                    ;   -- 只放首句
+                elseif mode == "3ss" then
                     push_second()
-                    if not sec_ok then push_prefix() end
-                elseif mode == "3ps" then
-                    push_prefix()
+                    push_third()
+                elseif mode == "3sc" then
                     push_second()
-                elseif mode ~= "1" then   -- 3sp（默认）
+                    if s3_ok and p3 >= s3_tau then push_third() end
+                else
+                    -- 2sn（默认）/ 2s / 旧前缀档 2p/3sp/3ps（已并入）：
+                    -- top + 第二句（前缀档退役，缺失不回退）
                     push_second()
-                    push_prefix()
                 end
                 beam_cands = { b1 }
                 beam_texts = { [b1.text] = true }
@@ -3298,17 +3403,18 @@ return function(translation, env)
                         hit = r and 1 or 0,
                         rank = r or 0,
                         start = s or 0,
+                        s_abs = s,   -- nil 感知绝对起点（FREECE 同起点门）
                         ["end"] = e2 or 0,
                     }
                     wtags[c] = { hit = r and 1 or 0, rank = r or 0,
                                  tier = tier }
                 end
-                -- LTR 树模型排序（2026-12-10 用户令，与源码版同模型/同特征）：
-                -- 特征 = span/类型/CE/beam 命中/置信/用户词频；CE 用一次同步
-                -- 评分（CE2+CE3 两步、≤32 行 = 生产字词同预算）。A/B：
-                -- _G.llm_sent_ltr=false 或 env RIME_LLM_SENT_LTR=0 回手写分层。
-                local ltr_on = (_G.llm_sent_ltr ~= false)
-                    and os.getenv("RIME_LLM_SENT_LTR") ~= "0"
+                -- LTR 树模型排序（2026-12-13 用户令退役，源码 12.13-4 同构）：
+                -- 逐词选择大样本树 vs 手写规则打平（96.54% vs 96.45%）→
+                -- 默认关，退回手写分层；62 维模型与特征代码保留。
+                -- A/B 重开：_G.llm_sent_ltr=true 或 env RIME_LLM_SENT_LTR=1。
+                local ltr_on = (_G.llm_sent_ltr == true)
+                    or os.getenv("RIME_LLM_SENT_LTR") == "1"
                 local ltr_sc = nil
                 _G.llm_ltr_used = false
                 if ltr_on and llm and llm.ltr_score then
@@ -3584,18 +3690,139 @@ return function(translation, env)
                     for _, k in ipairs(idx) do ord[#ord + 1] = items[k].c end
                     out = ord
                 else
-                    -- 层间顺序不变：span 降序 → 精确在联想前 → 单字整读层在前；
-                    -- 层内 beam 命中按 rank 前置，未命中保持引擎原序（i 稳定）。
+                    -- 层间顺序不变：span 降序 → 精确在联想前 → 单字整读层在前。
+                    -- 层内（2026-12-10 方案 A，源码 12.13-4 生效链同构）：
+                    -- istop（beam 首选恒层内第一）→ cov（CE 证据）降序 →
+                    -- 加权 CE 升序 → beam 命中名次（未覆盖者无证据不前移）。
+                    -- CE 证据 = 一次同步评分（≤CE_MAXQ=32 行）：beam 路径
+                    -- 前缀候选 C++ 走免费行（g_last_beam_paths），其余批
+                    -- decode。CESTEPS 门（源码同构）：2=只收 2-token；
+                    -- 3/4=收全部 2+ token；单 token CE1 不设门。
+                    -- 已知偏差：源码单 token CE1 取 ctx 根行恒零成本，
+                    -- 插件经批 decode（多数单 token 已是路径前缀走免费行）。
+                    local top_text = (beam_dbg and beam_dbg.text) or ""
+                    local freece_on = os.getenv("RIME_LLM_SENT_FREECE") ~= "0"
+                    local ce_steps =
+                        tonumber(os.getenv("RIME_LLM_SENT_CESTEPS") or "3") or 3
+                    if ce_steps < 0 then ce_steps = 0
+                    elseif ce_steps > 4 then ce_steps = 4 end
+                    local ce_maxq =
+                        tonumber(os.getenv("RIME_LLM_SENT_CE_MAXQ") or "32")
+                        or 32
+                    if ce_maxq < 0 then ce_maxq = 0 end
+                    if freece_on and llm and llm.score and #items > 0 then
+                        local texts, tset = {}, {}
+                        for _, x in ipairs(items) do
+                            local t = x.c.text
+                            if t and t ~= "" and x.s_abs == seg_start
+                                    and not tset[t] and #texts < ce_maxq then
+                                -- 读音支持门（2026-12-14 用户令，源码同构）：
+                                -- beam 读音表读不出这个音 → 不发 CE 证据。
+                                -- 引擎 dict 的 0% 权重多余读音（luna 还 xuan）
+                                -- 在 beam 表里没有边，CE1 只反映字频 → 层内
+                                -- CE 升序会把 还 顶到 xuan 第 2（实测）。
+                                -- 桥缺失 / 表里无该文本 → 放行（旧行为）。
+                                local lex_ok = true
+                                if llm.supports_reading and x["end"]
+                                        and x["end"] > x.s_abs then
+                                    local sl = code:sub(x.s_abs - seg_start + 1,
+                                                        x["end"] - seg_start)
+                                    local okr, sr =
+                                        pcall(llm.supports_reading, t, sl)
+                                    if okr and sr == false then lex_ok = false end
+                                end
+                                if lex_ok then
+                                    tset[t] = true
+                                    texts[#texts + 1] = t
+                                end
+                            end
+                        end
+                        if ce_steps >= 2 and #texts > 0 and llm.tok_count then
+                            local okn, nt = pcall(llm.tok_count, texts)
+                            if okn and type(nt) == "table" then
+                                local keep = {}
+                                for ci, t in ipairs(texts) do
+                                    local nk = tonumber(nt[ci]) or 1
+                                    -- byte 后备不算 CE 证据（2026-12-14 用户
+                                    -- 令，源码同构）：token 数 > 字数 = 候选
+                                    -- 含词表外字（逐字节 3 token），字节续加
+                                    -- 权 CE 系统性偏低（实测 luna kuan：髖寛
+                                    -- 窾梡 9.32 < 宽 11.23）→ CE 升序键会把
+                                    -- 生僻字顶到常用字前。词表外字无证据。
+                                    local nch = utf8 and utf8.len(t) or nil
+                                    if nch and nk <= nch
+                                            and (nk == 1
+                                                 or (ce_steps >= 3 and nk >= 2)
+                                                 or (ce_steps == 2 and nk == 2)) then
+                                        keep[#keep + 1] = t
+                                    end
+                                end
+                                texts = keep
+                            end
+                        end
+                        if #texts > 0 then
+                            local okc = pcall(llm.score, context, texts)
+                            if okc and llm.get_scores then
+                                local okg, scm = pcall(llm.get_scores)
+                                if okg and type(scm) == "table" then
+                                    for _, x in ipairs(items) do
+                                        local v = scm[x.c.text]
+                                        if type(v) == "number"
+                                                and v > -1e9 then
+                                            x.cov = 1
+                                            x.cev = -v   -- score = -加权 CE
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
                     table.sort(items, function(a, b)
                         if a.span ~= b.span then return a.span > b.span end
                         if a.comp ~= b.comp then return a.comp < b.comp end
                         if a.nch == 1 and b.nch == 1 and a.tier ~= b.tier then
                             return a.tier < b.tier
                         end
+                        local ai = (top_text ~= "" and a.c.text == top_text)
+                                   and 1 or 0
+                        local bi = (top_text ~= "" and b.c.text == top_text)
+                                   and 1 or 0
+                        if ai ~= bi then return ai > bi end
+                        local ac = (a.cov == 1) and 1 or 0
+                        local bc = (b.cov == 1) and 1 or 0
+                        if ac ~= bc then return ac > bc end
+                        if ac == 1 and bc == 1 and a.cev ~= b.cev then
+                            return a.cev < b.cev
+                        end
                         if a.hit ~= b.hit then return a.hit > b.hit end
                         if a.rank ~= b.rank then return a.rank < b.rank end
                         return a.i < b.i
                     end)
+                    -- 调试模式候选 comment（2026-12-14 用户令，源码 ③ 同构）：
+                    -- 类型（层 = 排序第一优先级键）+ 分数分解（CE / CE 偏置 /
+                    -- 衰减词频 / 累计词频）。只在 debug_fusion 开时写；
+                    -- librime-lua 的 Candidate comment 是否可写由运行时 pcall
+                    -- 探测——不可写时静默跳过（诊断仍可走控制台 D 行）。
+                    if cfg.debug_fusion then
+                        local fe2, bt2 = _G.user_freq_eff, _G.user_unigram_term
+                        for _, x in ipairs(items) do
+                            local t = x.c.text
+                            local ltag = string.format("L%d%s%s%s", x.span,
+                                (x.comp == 1) and "c" or "",
+                                (x.tier == 1) and "p" or "",
+                                (t == top_text and top_text ~= "") and "*" or "")
+                            local qcode = cand_query_code(x.c, code, seg_start)
+                            local f = FREQ_BETA * math.log(
+                                1 + ((fe2 and fe2(t, qcode)) or 0))
+                            local u = (bt2 and bt2(t, qcode)) or 0
+                            local ce = (x.cov == 1)
+                                and string.format("%.2f", x.cev) or "-"
+                            local cm = string.format(
+                                "%s CE%s b%+.2f f%+.2f u%+.2f", ltag, ce, 0.0,
+                                f, u)
+                            pcall(function() x.c.comment = cm end)
+                        end
+                    end
                     local ord = {}
                     for _, x in ipairs(pinned) do ord[#ord + 1] = x end
                     for _, x in ipairs(items) do ord[#ord + 1] = x.c end
@@ -3603,15 +3830,39 @@ return function(translation, env)
                 end
             end
         end
+        -- 67890 菜单过滤（2026-12-13 用户定案，源码版同构，RIME_LLM_PKEYS=0
+        -- 可关）：文本恰为首选句前 6-10 字的候选从菜单剔除——数字键可达，
+        -- 省一个候选位、后续名次前移、培养 6-0 习惯。首句自身（文本 == top）
+        -- 不动；全码句子候选不受影响（6-10 字文本不可能同时覆盖全码）。
+        do
+            local t0 = (beam_ok and beam_dbg and beam_dbg.text) or ""
+            if #t0 > 0 and os.getenv("RIME_LLM_PKEYS") ~= "0" then
+                local keep = {}
+                for _, c in ipairs(out) do
+                    local drop = false
+                    local t = c.text or ""
+                    if t ~= "" and t ~= t0 and #t < #t0
+                            and t0:sub(1, #t) == t then
+                        local nch = pkeys_nchars(t)
+                        drop = nch >= 6 and nch <= 10
+                    end
+                    if not drop then keep[#keep + 1] = c end
+                end
+                out = keep
+            end
+        end
         -- 常开语料 W ok：window/final = 透传序前 20；flags=nofreq（研究侧
         -- 剔 CE 算术，与源码版同款）；协议 v10 追加 wr（层内 beam 排序跑
-        -- 了）/ uf（beam 用户词频在首选路径有命中）。
+        -- 了）/ uf（beam 用户词频在首选路径有命中）/ rb（本键反引号全量
+        -- 重算 beam8，2026-12-13）。
         local wflags = "nofreq"
         if w_wordrank then wflags = wflags .. ",wr" end
         if beam_dbg and type(beam_dbg.uf_hits) == "table"
                 and #beam_dbg.uf_hits > 0 then
             wflags = wflags .. ",uf"
         end
+        if rebeam_used then wflags = wflags .. ",rb" end
+        if rebeam_corr then wflags = wflags .. ",rbc" end
         if wid then
             local fin20 = texts_of(out, 20)
             _G.llm_write_w(wid, ctx_src, code, context, engine_top, win20,

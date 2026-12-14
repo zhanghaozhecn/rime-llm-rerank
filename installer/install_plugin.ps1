@@ -358,11 +358,11 @@ $PARAM_DEFAULTS = [ordered]@{
   enabled = $false
   code_pattern = '.{4}'   # 仅 4 码；4 码以上 .{4,} / 3-4 码 .{3,4} / 指定字母 [abcde]{4}
   cpu_cores = 4
-  # ↑ 2026-12-10 用户令：字词模式 CE 固定 20 行/步（CE2+CE3 两步，CE1 免费），
-  #   ce_cands 退出配置面（旧键读取端忽略、保存不再写出）。max_tokens（上文
-  #   token 上限）亦退出配置面。整句直通不消费 ce_cands——GUI 整句档该行只
-  #   显示 sent_beam（组句束宽 4-8，默认 6）。
-  sent_beam = 6
+  # ↑ 2026-12-10 用户令：字词模式 CE 固定行/步并退出配置面（CE1-3 三步，
+  #   CE1 免费；旧键读取端忽略、保存不再写出）。max_tokens（上文 token 上限）
+  #   亦退出配置面。整句直通不消费 ce_cands——GUI 整句档该行只显示
+  #   sent_beam（组句束宽 4-8，默认 4；2026-12-13 用户令 6→4）。
+  sent_beam = 4
   sentence_mode = $false; debug_fusion = $false
   # 2026-12-08：形码方案（关词典繁简转换 + 异形词表；GUI 模式选「形码整句」，
   # 与 sentence_mode 组合成三档单选）
@@ -1213,7 +1213,7 @@ function Run-InstallerGui {
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
   $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n整句模式开启时本项固定为 .{2,}（输入框锁定）。"
-  $tipMaxCand = "整句档参数（2026-12-10）：`n· 组句束宽 sent_beam（4-8，默认 6）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本，wx1000 实测 beam8 为准确率峰值（默认 6 = 用户性价比取舍）。`n字词模式无配置项：CE 固定 20 行/步、CE2+CE3 两步（CE1 免费），该项已按 2026-12-10 用户令退出配置面。"
+  $tipMaxCand = "整句档参数（2026-12-13）：`n· 组句束宽 sent_beam（4-8，默认 4）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本。2026-12-13 用户令默认 6→4；束宽不足时组句完成后可按 `` ` ``（1 左边键）做一次 beam8 全量重算。`n字词模式无配置项：CE 固定 32 行/步、CE1-3 三步（CE1 免费），该项已退出配置面。"
   $tipCores = "推理用的 CPU 线程数（默认 4）。不要超过本机物理核；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
   $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 生产字词口径：20 个 3-token 候选 × CE2+CE3 两步，预填充不计、ctx 固定 0——上文长度不影响每行边际与步地板）`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n开启后编码匹配固定为 .{2,}（2 码起参与重排，输入框锁定）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
@@ -1536,9 +1536,9 @@ function Run-InstallerGui {
   $rbXmSent.Checked = ($dm -eq 2)
   $script:prevMode = $dm
   $script:modeSuppress = $false
-  # 参数行初始默认（2026-12-10）：只有整句档显示「组句束宽」，默认 6；
-  # 字词档整行隐藏（CE 固定 20 行/步，无配置项）。
-  $script:slotBeam = "6"
+  # 参数行初始默认（2026-12-13）：只有整句档显示「组句束宽」，默认 4；
+  # 字词档整行隐藏（CE 固定 32 行/步，无配置项）。
+  $script:slotBeam = "4"
   $lblMaxCand.Text = "组句束宽(4-8):"
   $txtMaxCand.Text = $script:slotBeam
   & $script:showMaxCandRow ($dm -ge 1)
@@ -1690,7 +1690,7 @@ function Run-InstallerGui {
         $sec.ContainsKey("two_code_sentence")) {
       $v.sentence_mode = ($sec["two_code_sentence"] -ieq "true")
     }
-    # 组句束宽（2026-12-07 sent_beam）：方案缺键回填默认 6（引擎 env 兜底）
+    # 组句束宽（2026-12-07 sent_beam）：方案缺键回填默认 4（引擎 env 兜底）
     if (-not ($sec -and $sec.ContainsKey("sent_beam"))) {
       $v.sent_beam = $PARAM_DEFAULTS["sent_beam"]
     }

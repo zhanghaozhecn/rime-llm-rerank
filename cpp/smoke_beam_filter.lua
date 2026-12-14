@@ -1,8 +1,8 @@
 -- smoke_beam_filter.lua — 插件版模式 1（整句 ∧ 非 ngram）LLM beam 接线冒烟
 -- （2026-12-03）
 --
--- 覆盖：候选 1 = beam 首选满句、候选 2 = 全自信第二句 / 不全自信最长自信
--- 前缀（span 截到前缀码位）、引擎原生 sentence 被替换、beam 文本不进 CE 窗。
+-- 覆盖：候选 1 = beam 首选满句、候选 2 = 第二句（2026-12-13 槽位 2sn，
+-- 自信前缀槽退役）、引擎原生 sentence 被替换、beam 文本不进 CE 窗。
 -- 真实模型 + 真实 beam（C++ 侧），只桩引擎候选与环境。
 package.cpath = [[build/Release/?.dll]]
 
@@ -83,9 +83,9 @@ end
 local filter = dofile("../user/llm_filter.lua")
 assert(type(filter) == "function", "filter not loaded")
 
--- 2026-12-10：LTR 树模型排序默认开（与源码版同模型）。下面 A–G 的「手写
--- 分层 exact order」断言用 LTR=off 跑（回退路径必须保真）；LTR 路径在 H 段
--- 单独验（pin 不变、路径生效、确定性）。
+-- 2026-12-13：LTR 树模型排序退役默认关（源码 12.13-4 同构）。下面 A–G 的
+-- 「手写分层 exact order」断言在默认关下跑（= 生产主路径）；LTR 路径在 H
+-- 段单独验（=true 重开：pin 不变、路径生效、确定性）。
 _G.llm_sent_ltr = false
 
 -- W 行捕获（2026-12-06 直通冒烟）：桩掉真写入器（lua_host 无 rime 用户
@@ -129,12 +129,16 @@ local nbeam = 0
 for _, c in ipairs(OUT) do
   if c.type == "ngram_group" then nbeam = nbeam + 1 end
 end
--- 2026-12-10 槽位 3sp：top + 第二句 + 前缀（全自信也显示第二句——竖排
--- 候选框不再限制长句，用户令）。旧断言「全自信只显示 1 条」废弃。
-check("A3 3sp：显示 top + 第二句（nbeam>=2）", nbeam >= 2, "nbeam=" .. nbeam)
-check("A3b 候选 2 为第二句（满覆盖）",
-      OUT[2] and OUT[2].text ~= "今天天气" and OUT[2]._end == 13,
-      OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
+-- 2026-12-13 槽位 2sn：top + 第二句。2026-12-14 候选 2 显示门（用户令，
+-- 源码版同构；同日修订）：**第二句自身概率 < 1% 不显示**（≥1% 才放），
+-- 取消首句判断——全自信 jintiantianqi 的 p1≈1 → p2<1% → 默认只见 top；
+-- _G.llm_sent_c2_tau=0 恢复旧行为（恒显示第二句）。
+check("A3 候选2门：第二句概率<1% 隐（nbeam==1）", nbeam == 1, "nbeam=" .. nbeam)
+-- 2026-12-14 组句 comment = 句子概率（用户令）：候选 1 comment 形如 "98.6%"
+check("A3z 组句 comment 显示概率",
+      OUT[1] and type(OUT[1].comment) == "string"
+          and OUT[1].comment:match("^%d+%.%d%%$") ~= nil,
+      OUT[1] and tostring(OUT[1].comment))
 -- 2026-12-06 直通：无 CE 窗（层1/准入/评分全跳过）——W 行 flags=nofreq、
 -- window = 透传序（beam 置顶在前）；旧「beam 不进 CE 窗」语义在 G 段回退
 -- 路径复验。
@@ -146,6 +150,26 @@ do
   check("A4b 直通 window 前 20 = 透传序（beam 在前）",
         w and w.win and w.win[1] == "今天天气", w and table.concat(w.win or {}, ","))
 end
+-- A3b：门关（_G.llm_sent_c2_tau=0）→ 恢复恒显示第二句（2sn 旧行为）
+_G.llm_sent_c2_tau = 0
+run({ mkc("今天", 0, 7), mkc("天气", 7, 13), mkc("金田", 0, 7) },
+    "jintiantianqi", 13)
+do
+  local nb2 = 0
+  for _, c in ipairs(OUT) do
+    if c.type == "ngram_group" then nb2 = nb2 + 1 end
+  end
+  check("A3b 门关（tau=0）：显示 top + 第二句（nbeam>=2）", nb2 >= 2,
+        "nbeam=" .. nb2)
+  check("A3c 候选 2 为第二句（满覆盖）",
+        OUT[2] and OUT[2].text ~= "今天天气" and OUT[2]._end == 13,
+        OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
+  check("A3d 候选 2 comment 显示概率",
+        OUT[2] and type(OUT[2].comment) == "string"
+            and OUT[2].comment:match("^%d+%.%d%%$") ~= nil,
+        OUT[2] and tostring(OUT[2].comment))
+end
+_G.llm_sent_c2_tau = nil
 
 -- B：jttqzm 不全自信 → 候选 2 = 最长自信前缀（span 截断）
 -- 2026-12-04 统一上文规则：空上文垫「。」锚（原裸 BOS），jttqzm 首选
@@ -158,9 +182,17 @@ check("B1 候选 1 = 今天天气真美", OUT[1] and OUT[1].text == "今天天�
 check("B2 候选 2 = 第二句（满覆盖）",
       OUT[2] and OUT[2].text ~= "今天天气真美" and OUT[2]._end == 6,
       OUT[2] and (OUT[2].text .. "@" .. tostring(OUT[2]._end)))
-check("B2b 候选 3 = 自信前缀 今天天气@4",
-      OUT[3] and OUT[3].text == "今天天气" and OUT[3]._end == 4,
-      OUT[3] and (OUT[3].text .. "@" .. tostring(OUT[3]._end)))
+-- 2026-12-13 槽位 2sn（源码版同构）：自信前缀槽退役——beam 句恰 2 条
+--（top + 第二句）且全部满覆盖（_end == 6），无前缀槽。
+local nbg_b, b_allfull = 0, true
+for _, c in ipairs(OUT) do
+  if c.type == "ngram_group" then
+    nbg_b = nbg_b + 1
+    if c._end ~= 6 then b_allfull = false end
+  end
+end
+check("B2b 2sn：beam 句恰 2 条且无前缀槽", nbg_b == 2 and b_allfull,
+      "n=" .. tostring(nbg_b))
 
 -- C：有上文（非空 ctx）同链路；引擎仍无满覆盖词 → 保持置顶
 run({ mkc("今天", 0, 7), mkc("天气", 7, 13) },
@@ -240,10 +272,10 @@ check("G2 FUSION 回退：W 行无 nofreq 标记",
       wr2 and tostring(wr2.flags))
 _G.llm_sent_fusion = nil
 
--- H：LTR 树模型排序（2026-12-10 用户令，默认开；与源码版同模型/同特征）
--- 模型分数替代手写分层；候选 1/2（beam 置顶）不受影响；CE 证据 = 一次
--- 同步评分（CE2+CE3 两步、≤32 行）。
-_G.llm_sent_ltr = nil
+-- H：LTR 树模型排序（2026-12-13 退役默认关，源码 12.13-4 同构；=true 或
+-- env RIME_LLM_SENT_LTR=1 重开）。模型分数替代手写分层；候选 1/2（beam
+-- 置顶）不受影响；CE 证据 = 一次同步评分（≤32 行）。
+_G.llm_sent_ltr = true
 run({ mkc("水务", 0, 6), mkc("水雾", 0, 6) }, "shuiwu", 6)
 check("H1 LTR 生效（_G.llm_ltr_used）", _G.llm_ltr_used == true,
       tostring(_G.llm_ltr_used))

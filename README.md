@@ -1,6 +1,92 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
-> **2026-12-11 稀疏 head / CE_LSE 条件化 / beam 行扫描关闭（与源码版同步）**：
+> **2026-12-14 候选 2 显示门 + 组句 comment 概率 + 纠错并入全量重算 + cpp 池 768（同步源码；本地未提交）**：
+> - **候选 2 显示门**（源码同构；用户令「不标定」，**同日修订：门改第二句
+>   自身概率、取消首句判断**）：第二句概率 **<1% 不显示**（≥1% 才放）——
+>   <1% 的第二句是束搜索边缘假设（首选句近满信时尤甚），正是「不合理第二
+>   句」的主体。实现 = 既有 C2_TAU 门默认 0→**0.01**；
+>   `_G.llm_sent_c2_tau` / env `RIME_LLM_SENT_C2_TAU` 覆盖（0 = 恒显示
+>   旧行为）。源码侧 A/B 40 句触发 30%，被隐的正是「文物保护单为」类
+>   不合理第二句。
+> - **组句候选 comment 显示该句概率**（用户令）：候选 1/第二句/第三句
+>   comment = "98.6%" 样式（sp 缺失→空；源码侧纠错替换句不带）。
+> - **纠错并入反引号全量重算**（源码同构；12-09 编辑边通道完整移植到
+>   cpp——typo 表/非法窗口编辑边/edits 记账/同分取少编辑）：`` ` `` 重算
+>   时开编辑边（邻键替换/换位），Run 后 RAII 恢复——按键路径零编辑边。
+>   `RIME_LLM_REBEAM_CORR=0` 关（形码恒不启用）；W flags 追加 `rbc`。
+>   源码侧错码冒烟：corr 臂候选 1 = 正确句（extra_edges=50）vs nocorr 臂
+>   未纠正，开销 ≈+3ms/整行。分配策略 p2/p3 与按键内预算纠错
+>   （CorrectionRun）未移植（重算不需要）。
+> - **cpp seq 池 768**：`kMaxSeqs_rt()`（env `RIME_LLM_SEQ_MAX`
+>   [256,1024]）+ **ctx `cparams.n_seq_max` 同抬**——只抬 beam 池不抬
+>   ctx n_seq_max 会 AllocSeq 越界崩（本批实测）。mirror `build/`（/MD）
+>   已随 `LLAMA_MAX_SEQ 1024` 重编；**插件链 build-mt（/MT）必 LNK2038
+>   运行时不匹配**，CMake 固定指 build/。
+> - **单字排序修复（2026-12-14 用户报障「kuan 的宽翻页、单字不按词频」，
+>   源码同构）**：根因 = **词表外字 tokenize 成 unk 单 token**（Chime unk
+>   id=1 属性位没标），CE1(unk)=9.32 恒定 < 常用字（宽 11.23）→ 层内
+>   「CE 升序」键把全部生僻/异体字顶到常用字前（luna 无上文 kuan 宽@23
+>   埋两页；带上文 CE 正常宽@1）。修复 = **unk/byte 后备不算 CE 证据**：
+>   源码 CE1/ce1_sum/补算批三处守卫；插件 = lua 补算批 tok_count 守卫 +
+>   桥 `lua_score` unk 候选置 **-1e9 哨兵**（lua `v > -1e9` 自然跳过 →
+>   cov=0 保持引擎原序）。**源码侧 kuan 复测被打断未验**。
+> - `rime_llm.dll` = **`9BE62695`**（6,214,656 B）已同步 `user\`；lua 两件
+>   语法过；冒烟：`smoke_beam_filter` **30/30**（A3 门语义 + A3z/A3d
+>   comment 概率断言 + A3b 门关 `_G.llm_sent_c2_tau=0`）、`smoke_pkeys`
+>   **22/22**、`smoke_sent_rank` 8/8、回归 14 件 OK（rc=139 teardown 既有
+>   已知）。**sentence_p 口径修订**（dll 重编原因之一）：comment 实测发现
+>   旧口径（终态快照纯 lm 权重）在简拼混拼下与排序倒挂（jttqzm 候选 1
+>   5.7% < 候选 2 14.9% 而总分 top 胜）→ 改终态 active 集 total()（与排
+>   序同口径）求质量占比，两版同构（修订后复测 48.5%/35.4% 自洽）。
+>   跨音节换位调研结论（用户令先研究）：真实打字会出现——换位以异手为
+>   主，真实文本异手对 P(跨音节) =27.9% → ≈换位错 28%/全部错误 ~2%；
+>   换位边每音节边界一条、代价小，待立项（详见源码侧 memory §28c/§七）。
+>
+> **2026-12-13 整句同步源码 12.13 系列（12.13-1/-4/-7；本地未提交）**：
+> - **槽位 3sp→2sn**（源码 12.13-1 同构）：自信前缀槽/槽3/τ 规则退役，
+>   默认 = 首句 + 第二句（缺失不回退前缀）；档位语法对齐
+>   `1/2s/2sn/3ss/3sc`，旧前缀档 `2p/3sp/3ps` 语义并入；补
+>   `RIME_LLM_SENT_C2_TAU`（0.0）/`C2_RATIO`（1e9）/`S3_TAU`（0.0）。
+> - **手写层内排序链补 CE 键**（源码 12.10 方案 A + 12.13-4 生效链同构）：
+>   span 降序 → comp → tier → **istop（beam 首选恒层内第一）→ cov 降序 →
+>   加权 CE 升序** → hit → beam 名次。CE 证据 = 一次同步评分（≤32 行，
+>   路径前缀走 C++ 免费行）；`RIME_LLM_SENT_FREECE`（默认开）、
+>   `RIME_LLM_SENT_CESTEPS`（默认 3：2=只收 2-token、3/4=全部 2+ token）、
+>   `RIME_LLM_SENT_CE_MAXQ`（32）。已知偏差：源码单 token CE1 取 ctx 根行
+>   恒零成本，插件经批 decode（多数单 token 已是路径前缀免费行）。
+> - **LTR 退役默认关**（源码 12.13-4 同构）：`_G.llm_sent_ltr=true` 或
+>   `RIME_LLM_SENT_LTR=1` 重开；62 维模型与特征代码保留。
+> - **默认束宽 6→4**（源码 12.13-7 同构）：lua 回落、`cfg.sent_beam or 6`
+>   →4、C++ Init env 兜底 8→4；安装器 PARAM_DEFAULTS/slotBeam/tooltip。
+> - **字词 CE 预算 20→32**（源码 12.13-4 同构；CE1-3 三步不变）。
+> - **67890 长度键**（源码 12.13-1 同构）：llm_processor 数字 6/7/8/9/0 =
+>   提交首句前 6-10 字（>句长钳整句）；filter beam 落地写快照（首选句 +
+>   逐字码字节偏移——词终点精确、多字词内音节 DP 切分复用 syll_split）+
+>   每调用 bump 代次；临时单候选菜单 = librime-lua `Translation` 协程翻译
+>   器等价 FifoTranslation + `confirm_current_selection` 部分提交；菜单
+>   过滤剔「恰为首句前 6-10 字」候选；`RIME_LLM_PKEYS=0` 关。
+>   **差距项**：源码 `RimeGetCandidatePkeys` 蓝字高亮是 weasel TSF C API，
+>   插件跑官方 weasel 无此通道——6-0 可用无高亮。
+> - **反引号全量重算键**（源码 12.13-7 同构；**2026-12-14 用户令默认关**——
+>   价值分析：错误句条件命中 wiki ~10% / wx1000 ~23%，同键位成本候选 2
+>   选择 21% 必成、67890 前缀提交 0 额外键且剩余重算 >95%；代码保留为
+>   低频兜底）：组合态 ∧ 整句 ∧ 模型就绪
+>   时 `` ` `` = 末段打回 kVoid + set_input 强制重译，filter 消费
+>   `_G.llm_rebeam_pending` → 新桥导出 `llm.reset_cache()`（ResetCache 弃
+>   增量缓存）+ beam8 跑本键，下一键正常束宽自动冷跑一次；W flags 追加
+>   `rb`；`RIME_LLM_REBEAM=1` / `_G.llm_rebeam=true` 显式开启。
+> - **2026-12-14 追加**：schema 读入钳 [4,8]→[4,32]（与源码钳位修复同步——
+>   源码读入层 [4,8] 残留曾把 b12/b16 扫描臂静默钳回 8，引擎自报实证；
+>   GUI 参数行仍钳 [4,8]）。
+> - `rime_llm.dll` = `570fa34a`（6,197,760 B）；冒烟全过：新增
+>   smoke_pkeys 22/22、smoke_sent_rank 8/8（FREECE=0 / CESTEPS=0 两臂同），
+>   smoke_beam_filter 27/27（2sn 断言更新），回归 beam/beam_parity/
+>   beam_uf/beam_case/ltr/ce4/ce_bias/sentence_mode/lua_filter/
+>   prefix_confirm/pair_key/async 全过。既有问题（非本批引入）：lua_host
+>   进程收尾段访问违例 exit 139（HEAD 旧 dll 同样）；smoke_ngram_group
+>   37 pass/10 fail（退役 ngram 档，HEAD 同样）。
+>
+> **上一版 2026-12-11 稀疏 head / CE_LSE 条件化 / beam 行扫描关闭（与源码版同步）**：
 > - C++ beam 每步只请求 `edges[pos]` + 终态 `cids` 的 logits（镜像
 >   `llama_set_logits_ids` gather 头），不再算满 36k 词表；CE/ctx 保持满 head。
 >   `RIME_LLM_SPARSE_HEAD=0` 关。

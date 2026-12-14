@@ -157,6 +157,11 @@ class Beam {
   // config 层（schema sent_beam）钳 [4,8]。未调用时用 Init 的 env 兜底值。
   void SetBeam(int beam);
 
+  // 纠错编辑边开关（2026-12-14 插件同步，源码 12-09 通道）：一次性全量
+  // 重算（`` ` ``）时置位、Run 后恢复 false；按键路径保持零编辑边。
+  // 形码由调用方判定不启用（字母码非拼音）。默认 false。
+  void SetCorrection(bool on);
+
   // 用户词频先验（2026-12-09 用户令）：整句模式 token 边加
   // β·log1p(eff(word, code_slice))——让 beam 组句贴合用户习惯，不新增
   // 推理预算。lua/filter 在账本载入/增量 bump/refund 时灌入；beam 按
@@ -209,6 +214,12 @@ class Beam {
   // 保持编译期读音表时，按 (音节路径,tid) 覆盖 trie 先验。trie 结构与
   // syls 不动、缓存不动——行为变化只来自路径分。无命中返回 false。
   bool ApplyPriors(const std::vector<LexEntry> &entries);
+
+  // 2026-12-14 同步源码版（单字排序）：该文本在 beam 读音表里能否读成 code
+  // slice——全拼相等 / 音节拼接前缀 / 首字母缩写任一命中即 true。表里没有该
+  // 文本 → true（不拦）。lua 层内 CE 证据门用：引擎 dict 的 0% 权重读音
+  //（luna 还 xuan）在 beam 表里读不出，CE1 只反映字频 → 会把 还 顶到前面。
+  bool SupportsReading(const std::string &text, const std::string &slice) const;
 
   // 非规范形词形转换（2026-12-08，源码版同构）：终态文本改写（左→右扫描、
   // 长模式优先、等长替换）。只改表面文本，token 序列与分数不动；装载时按

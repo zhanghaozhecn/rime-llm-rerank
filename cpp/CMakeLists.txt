@@ -20,7 +20,9 @@ target_include_directories(rime_llm PRIVATE
 
 target_compile_definitions(rime_llm PRIVATE LUA_USE_WINDOWS)
 
-# Link llama.cpp static libs
+# Link llama.cpp static libs（build/ = /MD 动态运行时，与插件 /MD 一致；
+# build-mt 是 /MT——源码版 librime 用，插件链它必 LNK2038 运行时不匹配。
+# 2026-12-14：build/ 已随 mirror LLAMA_MAX_SEQ 256→1024 重编，池 768 可用）
 add_library(llama_cpu STATIC IMPORTED)
 set_target_properties(llama_cpu PROPERTIES
     IMPORTED_LOCATION "${LLAMA_ROOT}/build/src/Release/llama.lib"
