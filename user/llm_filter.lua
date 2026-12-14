@@ -3783,11 +3783,20 @@ return function(translation, env)
                         if a.nch == 1 and b.nch == 1 and a.tier ~= b.tier then
                             return a.tier < b.tier
                         end
-                        local ai = (top_text ~= "" and a.c.text == top_text)
-                                   and 1 or 0
-                        local bi = (top_text ~= "" and b.c.text == top_text)
-                                   and 1 or 0
-                        if ai ~= bi then return ai > bi end
+                        -- 2026-12-14 用户令（多字候选之间不再让 beam 首选句优先）：
+                        -- istop 只是「窄束早期剪枝后的第一名」，真词可能在前段就
+                        -- 被剪掉 → 多字候选一律按证据分（cov → 加权 CE → beam
+                        -- 名次）比较。**单字之间保留**：单字输入时组句 = 该字，
+                        -- istop 等价于 beam 侧闭合标点先验（字频代理），去掉会
+                        -- 退回纯 CE1 的「句首字」偏置（fu 福→弗）。保留为调试
+                        -- 标签 `*`。
+                        if a.nch == 1 and b.nch == 1 then
+                            local ai = (top_text ~= "" and a.c.text == top_text)
+                                       and 1 or 0
+                            local bi = (top_text ~= "" and b.c.text == top_text)
+                                       and 1 or 0
+                            if ai ~= bi then return ai > bi end
+                        end
                         local ac = (a.cov == 1) and 1 or 0
                         local bc = (b.cov == 1) and 1 or 0
                         if ac ~= bc then return ac > bc end
