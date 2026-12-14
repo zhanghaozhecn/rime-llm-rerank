@@ -3779,6 +3779,17 @@ int lua_supports_reading(lua_State *L) {
   return 1;
 }
 
+// llm.single_char_exact_reading(text, slice) → 1/0/-1（2026-12-14 同步
+// 源码版：无 syll_chars.tsv 时单字 tier fallback；语义见 Beam 头注释）。
+int lua_single_char_exact_reading(lua_State *L) {
+  const char *text = luaL_checkstring(L, 1);
+  const char *slice = luaL_optstring(L, 2, "");
+  lua_pushinteger(L,
+                  rime_llm_beam::Beam::Instance().SingleCharExactReading(
+                      text, slice));
+  return 1;
+}
+
 // llm.beam_sentences(code, ctx) → 表 或 nil（2026-12-03 统一整句模式；
 // 2026-12-04 Step B 前缀交接 + OOV 词边界候选）
 //   候选 1 = beam 首选满句；候选 2 由 Lua 侧决定（全自信时第二句 / 不全
@@ -4206,6 +4217,9 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
 
     lua_pushcfunction(L, lua_supports_reading);
     lua_setfield(L, -2, "supports_reading");
+
+    lua_pushcfunction(L, lua_single_char_exact_reading);
+    lua_setfield(L, -2, "single_char_exact_reading");
 
     lua_pushcfunction(L, lua_prepare);
     lua_setfield(L, -2, "prepare");

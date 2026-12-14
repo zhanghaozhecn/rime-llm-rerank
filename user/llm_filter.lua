@@ -1635,6 +1635,24 @@ local function ce_share_table()
     return tbl
 end
 
+-- 单字整读层 fallback（2026-12-14 同步源码版）：syll_chars.tsv 缺失时
+-- 用 beam 读音表判定（1=整读、0=读音与 slice 互为前缀 → tier1、-1=不判）。
+local function single_char_tier_penalty(syl, t, slice)
+    if syl then
+        local _, key = syll_judge(syl, t, slice)
+        return not key
+    end
+    if _G.llm_exact_tier == false or _G.llm_tier_fallback == false
+            or os.getenv("RIME_LLM_EXACT_TIER") == "0"
+            or os.getenv("RIME_LLM_TIER_FALLBACK") == "0" then
+        return false
+    end
+    local mod = llm or _G.llm
+    if not (mod and mod.single_char_exact_reading) then return false end
+    local okr, r = pcall(mod.single_char_exact_reading, t, slice)
+    return okr and r == 0
+end
+
 -- 单字候选的读音先验修正（无表/非单字/简码/未命中 → 0）
 local function ce_share_delta(tbl, c, code, seg_start)
     if not tbl or _G.llm_ce_share == false then return 0 end
@@ -3353,9 +3371,11 @@ return function(translation, env)
         -- 对象）与 W flags 用的 wr 标记。
         local w_wordrank = false
         local wtags = {}
-        if wrank_on and rw and #rw > 0 then
+        -- 2026-12-14 同步源码版：排序触发不再依赖 rank_words 非空（hit/rank
+        -- 已退出排序键）；beam_ok 即可走结构分层 + CE。
+        if wrank_on and beam_dbg then
             local rank = {}
-            for i, w in ipairs(rw) do
+            for i, w in ipairs(rw or {}) do
                 rank[w.text .. "\t" .. w.start .. "\t" .. w["end"]] = i
             end
             local pinned, seq = {}, {}
@@ -3388,12 +3408,14 @@ return function(translation, env)
                                  .. "\t" .. (e2 - seg_start)]
                     end
                     local tier = 0
-                    if syl and nch == 1 and s and e2 then
+                    if nch == 1 and s and e2 then
                         local s0, e0 = s - seg_start, e2 - seg_start
                         if s0 >= 0 and e0 > s0 and e0 <= #code then
-                            local _, key = syll_judge(syl, c.text,
-                                                      code:sub(s0 + 1, e0))
-                            if not key then tier = 1 end
+                            if single_char_tier_penalty(
+                                    syl, c.text,
+                                    code:sub(s0 + 1, e0)) then
+                                tier = 1
+                            end
                         end
                     end
                     items[#items + 1] = {
@@ -3433,7 +3455,7 @@ return function(translation, env)
                     local ce_ok = ctx_useful or noc_ce
                     local freece_on = os.getenv("RIME_LLM_SENT_FREECE") ~= "0"
                     local ce_steps =
-                        tonumber(os.getenv("RIME_LLM_SENT_CESTEPS") or "3") or 3
+                        tonumber(os.getenv("RIME_LLM_SENT_CESTEPS") or "2") or 2
                     if ce_steps < 0 then ce_steps = 0
                     elseif ce_steps > 4 then ce_steps = 4 end
                     local ce_maxq =
@@ -3542,6 +3564,8 @@ return function(translation, env)
                     -- 探测——不可写时静默跳过（诊断仍可走控制台 D 行）。
                     if cfg.debug_fusion then
                         local fe2, bt2 = _G.user_freq_eff, _G.user_unigram_term
+                        local cbt = ce_bias_table()
+                        local sht = ce_share_table()
                         for _, x in ipairs(items) do
                             local t = x.c.text
                             local ltag = string.format("L%d%s%s%s", x.span,
@@ -3552,10 +3576,15 @@ return function(translation, env)
                             local f = FREQ_BETA * math.log(
                                 1 + ((fe2 and fe2(t, qcode)) or 0))
                             local u = (bt2 and bt2(t, qcode)) or 0
+                            local b = 0
+                            if x.cov == 1 then
+                                if cbt then b = b + ce_bias_delta(cbt, t, code) end
+                                if sht then b = b + ce_share_delta(sht, x.c, code, seg_start) end
+                            end
                             local ce = (x.cov == 1)
                                 and string.format("%.2f", x.cev) or "-"
                             local cm = string.format(
-                                "%s CE%s b%+.2f f%+.2f u%+.2f", ltag, ce, 0.0,
+                                "%s CE%s b%+.2f f%+.2f u%+.2f", ltag, ce, b,
                                 f, u)
                             pcall(function() x.c.comment = cm end)
                         end
@@ -3877,7 +3906,7 @@ return function(translation, env)
     local tier_map = nil
     do
         local syl = sent_on and syll_chars_table() or nil
-        if syl then
+        if sent_on then
             for _, e in ipairs(pool) do
                 local t = e.c.text
                 if (utf8 and utf8.len and utf8.len(t) or #t) == 1 then
@@ -3886,12 +3915,8 @@ return function(translation, env)
                         local s0 = s - (seg_start or 0)
                         local e0 = en - (seg_start or 0)
                         if s0 >= 0 and e0 <= #code and e0 > s0 then
-                            -- tier 1 ⟺ 表里查不到键：span 只是某读音的**严格
-                            -- 前缀**（完成匹配）或干脆无读音关系（纠错）——
-                            -- 双拼「音+形」拿到前缀键 = 音完整 = tier 0。
-                            local _, key = syll_judge(syl, t,
-                                                      code:sub(s0 + 1, e0))
-                            if not key then
+                            if single_char_tier_penalty(
+                                    syl, t, code:sub(s0 + 1, e0)) then
                                 if not tier_map then tier_map = {} end
                                 tier_map[t] = 1
                             end

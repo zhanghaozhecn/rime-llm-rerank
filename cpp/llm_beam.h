@@ -221,6 +221,12 @@ class Beam {
   //（luna 还 xuan）在 beam 表里读不出，CE1 只反映字频 → 会把 还 顶到前面。
   bool SupportsReading(const std::string &text, const std::string &slice) const;
 
+  // 2026-12-14 同步源码版：单字整读 fallback（无 syll_chars.tsv 的方案）：
+  // 1=读音拼接恰等于 slice；0=读音与 slice 互为前缀（tier1）；-1=未就绪/
+  // 表内无该文本/读音对不上（不判 tier）。
+  int SingleCharExactReading(const std::string &text,
+                             const std::string &slice) const;
+
   // 非规范形词形转换（2026-12-08，源码版同构）：终态文本改写（左→右扫描、
   // 长模式优先、等长替换）。只改表面文本，token 序列与分数不动；装载时按
   // 模式字节长度降序排。空表 = 关闭（形码 / 用户清空）。
