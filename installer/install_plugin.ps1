@@ -360,8 +360,10 @@ $PARAM_DEFAULTS = [ordered]@{
   cpu_cores = 4
   # ↑ 2026-12-10 用户令：字词模式 CE 固定行/步并退出配置面（CE1-3 三步，
   #   CE1 免费；旧键读取端忽略、保存不再写出）。max_tokens（上文 token 上限）
-  #   亦退出配置面。整句直通不消费 ce_cands——GUI 整句档该行只显示
-  #   sent_beam（组句束宽 4-8，默认 4；2026-12-13 用户令 6→4）。
+  #   亦退出配置面。整句直通不消费 ce_cands。
+  # 组句束宽 sent_beam（默认 4）：2026-12-13 用户令 6→4；2026-12-15 用户令
+  # 退出控制台 GUI（束搜索对多数用户偏卡，不再让用户手调）——仅方案 yaml
+  # 手改生效；控制台读取保留文件原值、保存原样回写。
   sent_beam = 4
   # 2026-12-15：第二句显示阈值 sent_c2_tau（p2 ≥ 阈值才显示；0-1 默认 0.01）。
   sent_c2_tau = 0.01
@@ -1232,7 +1234,6 @@ function Run-InstallerGui {
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
   $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n仅字词模式显示/生效；整句模式不限制输入编码（本项隐藏、不生效）。"
-  $tipMaxCand = "整句档参数（2026-12-15）：`n· 组句束宽 sent_beam（4-8，默认 4）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本。每键常规排序后还会后台自动做一次 beam10 全量精算（隐藏槽位、独立提示条，不改常规候选框）。`n字词模式无配置项：CE 固定 32 行/步、CE1-3 三步（CE1 免费），该项已退出配置面。"
   $tipRebeam = "精算选重键（仅整句模式显示/生效；方案 llm_rerank/rebeam_key）：每键常规排序后后台自动 beam10 全量精算（纠错并入；独立提示条显示「计算中/精算句」，不占常规候选框）。`n就绪后按此键提交精算句；计算中按键不等待、下一键照常输入并取消旧任务。`n填单个字符（如反引号、分号）或 Rime 键名（如 grave / F9，支持 Control+grave）；默认反引号。`n显式清空 = 关闭自动精算与选重（环境变量 RIME_LLM_REBEAM=0 亦可关闭）。"
   $tipC2Tau = "第二句显示阈值（仅整句模式显示/生效；方案 sent_c2_tau）：`n第二句自身概率 p2 ≥ 阈值才显示为候选 2（否则只保留首选句）。`n范围 0-1，默认 0.01（1%）；0 = 恒显示第二句。`n低概率第二句多为束搜索边缘假设（首选句近满信时尤甚）。"
   $tipCloudHint = "异步计算条（仅整句模式显示/生效；方案 cloud_hint）：`n开启 = 每键后台自动精算时，在候选框外显示独立小提示条`n（计算中显示「精算中…」；就绪且与首选不同显示「选重键 精算：句子」）。`n关闭 = 只隐藏该提示条；后台自动精算与精算选重键仍照常工作。`n默认开启（环境变量 RIME_LLM_CLOUD_HINT=0 亦可关闭）。"
@@ -1434,28 +1435,17 @@ function Run-InstallerGui {
   $script:prevMode = 0   # 0 字词 / 1 音码整句 / 2 形码整句（2026-12-08 三档）
   $rbWord.Checked = $true
 
-  # ── 推理规模 + 候选排序融合（一行）：标签列用同一个实测宽度 ──
+  # ── 推理规模（CPU 线程数一行）：2026-12-15 用户令束宽 sent_beam 退出
+  # 控制台 GUI（默认 4，仅方案 yaml 手改生效；原「组句束宽」行整行删除）
   $lwP = 0
-  foreach ($t in @("组句束宽(4-8):", "CPU 线程数:")) {
+  foreach ($t in @("CPU 线程数:")) {
     $w = ([System.Windows.Forms.TextRenderer]::MeasureText($t, $form.Font)).Width + 8
     if ($w -gt $lwP) { $lwP = $w }
   }
   $g3 = Add-Group $form "推理规模" $GX 358 $GW 122
   $rowY = 22
-  $lblMaxCand = Add-Ctl "Label" "组句束宽(4-8):" $g3 14 $rowY ($lwP + 4) 20
-  $txtMaxCand = Add-Ctl "TextBox" "" $g3 (14 + $lwP + 10) ($rowY - 3) 64 22
-  $script:tip.SetToolTip($txtMaxCand, $tipMaxCand)
-  $script:helpMaxCand = Add-Help $g3 $tipMaxCand (Help-X $g3) ($rowY - 1)
-  # 参数行（2026-12-10 用户令）：字词 CE 固定 20 行/步、退出配置面 → 字词档
-  # 整行隐藏；整句档只留「组句束宽 sent_beam」（4-8）。2026-12-08 三档：只在
-  # 跨「字词/整句」边界时切换（音码整句 ↔ 形码整句同档）。
-  $script:slotBeam = "6"
-  $script:showMaxCandRow = {
-    param([bool]$on)
-    $lblMaxCand.Visible = $on
-    $txtMaxCand.Visible = $on
-    $script:helpMaxCand.Visible = $on
-  }
+  # sent_beam 内部保留值：从方案节读入（缺键 = 4），保存时原样回写。
+  $script:sentBeam = "4"
   $script:showCodePatRow = {
     param([bool]$on)
     $lblCodePat.Visible = $on
@@ -1479,23 +1469,14 @@ function Run-InstallerGui {
          elseif ($rbSent.Checked) { 1 } else { $script:prevMode }
     $wasSent = ($script:prevMode -ge 1)
     if ((($m -ge 1) -ne $wasSent)) {
-      if ($m -ge 1) {
-        $txtMaxCand.Text = if ($script:slotBeam) { $script:slotBeam } else { "6" }
-        $lblMaxCand.Text = "组句束宽(4-8):"
-      } else {
-        $script:slotBeam = $txtMaxCand.Text.Trim()
-      }
-      & $script:showMaxCandRow ($m -ge 1)
       & $script:showSentRows ($m -ge 1)
       & $script:showCodePatRow ($m -lt 1)
-      $script:tip.SetToolTip($txtMaxCand, $tipMaxCand)
     }
     $script:prevMode = $m
   }
   foreach ($rb in @($rbWord, $rbSent, $rbXmSent)) {
     $rb.add_CheckedChanged($script:onModeRowChanged)
   }
-  $rowY += 32
   [void](Add-Ctl "Label" "CPU 线程数:" $g3 14 $rowY ($lwP + 4) 20)
   $txtCores = Add-Ctl "TextBox" "" $g3 (14 + $lwP + 10) ($rowY - 3) 64 22
   $script:tip.SetToolTip($txtCores, $tipCores)
@@ -1547,7 +1528,8 @@ function Run-InstallerGui {
   $lblFooter.Font = New-Object System.Drawing.Font($form.Font.FontFamily, [float]($form.Font.Size - 0.75))
 
   # 参数字段注册表（键 = llm_rerank 键名）；默认值回填（= lua cfg 默认）
-  # 2026-12-10：ce_cands 退出配置面 → 不再注册；sent_beam 走参数行单槽。
+  # 2026-12-10：ce_cands 退出配置面 → 不再注册；2026-12-15：sent_beam 退出
+  # GUI（不在 $paramEdits，也不在界面显示；读文件值原样回写）。
   $paramEdits = @{
     code_pattern = $txtCodePat
     cpu_cores = $txtCores
@@ -1555,7 +1537,7 @@ function Run-InstallerGui {
     sent_c2_tau = $txtC2Tau
   }
   foreach ($k in $PARAM_STR_KEYS) { $paramEdits[$k].Text = [string]$PARAM_DEFAULTS[$k] }
-  # sent_beam 走参数行双值槽（$txtMaxCand），不在 $paramEdits 里 → 跳过
+  # sent_beam 不在 $paramEdits（退出 GUI，内部保留值）→ 跳过
   #（2026-12-08 修：此前缺 ContainsKey 守卫会让 GUI 启动即空引用崩溃）
   foreach ($k in $PARAM_INT_KEYS) {
     if (-not $paramEdits.ContainsKey($k)) { continue }
@@ -1575,13 +1557,9 @@ function Run-InstallerGui {
   $rbXmSent.Checked = ($dm -eq 2)
   $script:prevMode = $dm
   $script:modeSuppress = $false
-  # 参数行初始默认（2026-12-13）：只有整句档显示「组句束宽」，默认 4；
-  # 字词档整行隐藏（CE 固定 32 行/步，无配置项）。
-  $script:slotBeam = "4"
-  $lblMaxCand.Text = "组句束宽(4-8):"
-  $txtMaxCand.Text = $script:slotBeam
+  # 束宽已退出 GUI：内部保留值默认 4，读方案时替换为文件值。
+  $script:sentBeam = "4"
   $chkCloudHint.Checked = [bool]$PARAM_DEFAULTS["cloud_hint"]
-  & $script:showMaxCandRow ($dm -ge 1)
   & $script:showSentRows ($dm -ge 1)
   & $script:showCodePatRow ($dm -lt 1)
 
@@ -1674,7 +1652,7 @@ function Run-InstallerGui {
   function Get-UiSignature {
     $parts = @()
     foreach ($k in @($PARAM_STR_KEYS) + @($PARAM_INT_KEYS) + @($PARAM_DBL_KEYS)) {
-      # sent_beam 不在 $paramEdits（走双值槽）→ 跳过；2026-12-08 修：
+      # sent_beam 不在 $paramEdits（已退出 GUI）→ 跳过；2026-12-08 修：
       # 缺守卫会让签名计算空引用、GUI 首次读参数就弹异常框
       if (-not $paramEdits.ContainsKey($k)) { continue }
       $parts += [string]$paramEdits[$k].Text.Trim()
@@ -1737,8 +1715,10 @@ function Run-InstallerGui {
     if (-not ($sec -and $sec.ContainsKey("sent_beam"))) {
       $v.sent_beam = $PARAM_DEFAULTS["sent_beam"]
     }
+    # 束宽已退出 GUI：保留方案文件原值（缺键时上面已回填默认 4），保存原样回写。
+    $script:sentBeam = [string]$v.sent_beam
     foreach ($k in $PARAM_INT_KEYS) {
-      if (-not $paramEdits.ContainsKey($k)) { continue }   # sent_beam 走槽
+      if (-not $paramEdits.ContainsKey($k)) { continue }   # sent_beam 退出 GUI
       $paramEdits[$k].Text = [string]$v[$k]
     }
     foreach ($k in $PARAM_DBL_KEYS) {
@@ -1763,11 +1743,6 @@ function Run-InstallerGui {
     # 整句模式不限制编码，不再锁定 .{2,}）。
     $txtCodePat.Enabled = $true
     $script:modeSuppress = $false
-    # 参数行（2026-12-10）：只有整句档显示「组句束宽」；字词档整行隐藏。
-    $script:slotBeam = [string]$v.sent_beam
-    $txtMaxCand.Text = $script:slotBeam
-    $lblMaxCand.Text = "组句束宽(4-8):"
-    & $script:showMaxCandRow ([bool]$v.sentence_mode)
     & $script:showSentRows ([bool]$v.sentence_mode)
     & $script:showCodePatRow (-not [bool]$v.sentence_mode)
     # 模型路径：节里是正斜杠，显示统一反斜杠；未配置显示默认路径
@@ -1983,7 +1958,7 @@ function Run-InstallerGui {
       $p[$k] = [string]$paramEdits[$k].Text.Trim()
     }
     foreach ($k in $PARAM_INT_KEYS) {
-      if (-not $paramEdits.ContainsKey($k)) { continue }   # sent_beam 走槽
+      if (-not $paramEdits.ContainsKey($k)) { continue }   # sent_beam 退出 GUI
       $n = 0
       if (-not [int]::TryParse($paramEdits[$k].Text.Trim(), [ref]$n)) {
         if ($k -eq "cpu_cores") { $n = 0 }
@@ -2001,17 +1976,12 @@ function Run-InstallerGui {
       }
       $p[$k] = $n
     }
-    # sent_beam（2026-12-10 参数行单槽）：整句档读框值，字词档保持槽值
-    #（字词档不显示该行、也不写 ce_cands——CE 固定 20 行/步）。
-    if ($rbSent.Checked -or $rbXmSent.Checked) { $script:slotBeam = $txtMaxCand.Text.Trim() }
+    # sent_beam（2026-12-15 退出 GUI）：不显示不编辑，保留方案文件原值
+    #（缺键 = 缺省 4，保存按 [4,32] 同引擎口径写回；手改 yaml 可调）。
     $n = 0
-    if (-not [int]::TryParse([string]$script:slotBeam, [ref]$n)) {
-      $lblParamStatus.Text = "『组句束宽』不是有效整数：$($script:slotBeam)"
-      return
-    }
-    # 组句束宽硬限制 [4,8]（2026-12-07 用户定案：wx1000 扫描 b8 为准确率峰值）
+    if (-not [int]::TryParse([string]$script:sentBeam, [ref]$n)) { $n = 4 }
     if ($n -lt 4) { $n = 4 }
-    if ($n -gt 8) { $n = 8 }
+    if ($n -gt 32) { $n = 32 }
     $p["sent_beam"] = $n
     foreach ($k in $PARAM_DBL_KEYS) {
       $d = 0.0
