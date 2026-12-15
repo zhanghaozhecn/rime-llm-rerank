@@ -1393,6 +1393,24 @@ local function cand_is_sentence(c)
     return false
 end
 
+-- 排序证据文本（2026-12-15 同步源码版）：简化器（emoji/简繁）与唯一化器
+-- 会给候选套 ShadowCandidate/UniquifiedCandidate（文本可能变成 emoji 单码点
+-- 等），读音层/CE/读音支持判定须按真身文本判——否则 emoji 影子候选会被
+-- 当成单字且读音表查无此字 → 误判 tier0 整读层（1 码输入时真实汉字全是
+-- 前缀层 tier1 → emoji 全部被顶到最前）。真身缺失回退显示文本。
+local function cand_evidence_text(c)
+    local t = c.type
+    if type(t) == "string"
+            and (t == "uniquified" or t == "shadow" or t == "simplified") then
+        local ok, gs = pcall(function() return c:get_genuines() end)
+        if ok and type(gs) == "table" and gs[1]
+                and type(gs[1].text) == "string" and gs[1].text ~= "" then
+            return gs[1].text
+        end
+    end
+    return c.text
+end
+
 -- 联想候选在列表中的 1 基位次（≤20、逗号分隔；W 行 v9 类标用）
 local function comp_positions(list, cmap)
     if not cmap then return "" end
@@ -2171,8 +2189,11 @@ return function(translation, env)
                 local items = {}
                 for i, c in ipairs(seq) do
                     local s, e2 = cand_span(c)
+                    local ev = cand_evidence_text(c)
                     local nch = (utf8 and utf8.len and utf8.len(c.text)
                                  or #c.text)
+                    local ench = (utf8 and utf8.len and utf8.len(ev)
+                                  or #ev)
                     -- span（层键）：end - seg_start；无 start/end → 字数
                     local span = nch
                     if s and e2 and s >= seg_start and e2 > s
@@ -2185,18 +2206,19 @@ return function(translation, env)
                                  .. "\t" .. (e2 - seg_start)]
                     end
                     local tier = 0
-                    if nch == 1 and s and e2 then
+                    if ench == 1 and s and e2 then
                         local s0, e0 = s - seg_start, e2 - seg_start
                         if s0 >= 0 and e0 > s0 and e0 <= #code then
                             if single_char_tier_penalty(
-                                    syl, c.text,
+                                    syl, ev,
                                     code:sub(s0 + 1, e0)) then
                                 tier = 1
                             end
                         end
                     end
                     items[#items + 1] = {
-                        i = i, c = c, nch = nch, span = span,
+                        i = i, c = c, ev = ev, nch = nch,
+                        one = (ench == 1) and 1 or 0, span = span,
                         comp = cand_is_completion(c) and 1 or 0,
                         tier = tier,
                         hit = r and 1 or 0,
@@ -2242,7 +2264,7 @@ return function(translation, env)
                     if freece_on and ce_ok and llm and llm.score and #items > 0 then
                         local texts, tset = {}, {}
                         for _, x in ipairs(items) do
-                            local t = x.c.text
+                            local t = x.ev or x.c.text
                             if t and t ~= "" and x.s_abs == seg_start
                                     and not tset[t] and #texts < ce_maxq then
                                 -- 读音支持门（2026-12-14 用户令，源码同构）：
@@ -2305,18 +2327,19 @@ return function(translation, env)
                                         end
                                     end
                                     for _, x in ipairs(items) do
-                                        local v = scm[x.c.text]
+                                        local key = x.ev or x.c.text
+                                        local v = scm[key]
                                         if type(v) == "number"
                                                 and v > -1e9 then
                                             x.cov = 1
                                             x.cev = -v   -- score = -加权 CE
-                                            local c3 = ce3m and ce3m[x.c.text]
+                                            local c3 = ce3m and ce3m[key]
                                             if type(c3) == "table" then
                                                 x.ce1 = tonumber(c3[1])
                                                 x.ce2 = tonumber(c3[2])
                                                 x.ce3 = tonumber(c3[3])
                                             end
-                                            local ntx = ntmap and ntmap[x.c.text]
+                                            local ntx = ntmap and ntmap[key]
                                             if ntx and ce_steps > 0
                                                     and ntx > ce_steps then
                                                 x.tailw = 0.20 * (ntx - ce_steps)
@@ -2334,7 +2357,7 @@ return function(translation, env)
                     table.sort(items, function(a, b)
                         if a.span ~= b.span then return a.span > b.span end
                         if a.comp ~= b.comp then return a.comp < b.comp end
-                        if a.nch == 1 and b.nch == 1 and a.tier ~= b.tier then
+                        if a.one == 1 and b.one == 1 and a.tier ~= b.tier then
                             return a.tier < b.tier
                         end
                         -- 2026-12-14 用户令（多字候选之间不再让 beam 首选句优先）：
@@ -2740,14 +2763,15 @@ return function(translation, env)
         if sent_on then
             for _, e in ipairs(pool) do
                 local t = e.c.text
-                if (utf8 and utf8.len and utf8.len(t) or #t) == 1 then
+                local ev = cand_evidence_text(e.c)
+                if (utf8 and utf8.len and utf8.len(ev) or #ev) == 1 then
                     local s, en = cand_span(e.c)
                     if s and en and en > s then
                         local s0 = s - (seg_start or 0)
                         local e0 = en - (seg_start or 0)
                         if s0 >= 0 and e0 <= #code and e0 > s0 then
                             if single_char_tier_penalty(
-                                    syl, t, code:sub(s0 + 1, e0)) then
+                                    syl, ev, code:sub(s0 + 1, e0)) then
                                 if not tier_map then tier_map = {} end
                                 tier_map[t] = 1
                             end
@@ -3124,10 +3148,11 @@ return function(translation, env)
             end
             for _, x in ipairs(seq) do
                 local s, e2 = cand_span(x.c)
+                local ev = cand_evidence_text(x.c)
                 x.span = (s and e2 and e2 > s) and (e2 - seg_start)
                           or (utf8.len(x.c.text) or #x.c.text)
                 x.comp = cand_is_completion(x.c) and 1 or 0
-                x.one = (utf8.len(x.c.text) or #x.c.text) == 1
+                x.one = (utf8.len(ev) or #ev) == 1
                 x.tier = (x.one and tier_map and tier_map[x.c.text]) and 1 or 0
             end
             table.sort(seq, function(a, b)

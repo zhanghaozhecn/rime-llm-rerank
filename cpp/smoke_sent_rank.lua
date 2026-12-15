@@ -147,6 +147,24 @@ end
 check("B2 短码同台：引擎序在前、注入词在菜单内（同 A1 新语义）",
       OUT[1] and OUT[1].text == "水务" and b2_has_tax, OUT[1] and OUT[1].text)
 
+-- D：emoji/简繁 ShadowCandidate 排序证据按真身文本（2026-12-15）：
+-- 1 码输入下真实汉字读音是 slice 前缀（tier1），emoji 影子文本「🈶」若
+-- 直接查读音表会 miss → 误判 tier0 插到最前；须剥真身「有」同层。
+local function mkshadow(orig_txt, shown)
+  return { text = shown, comment = "", type = "simplified",
+           start = 0, _end = 1,
+           get_genuines = function()
+             return { { text = orig_txt, type = "phrase" } }
+           end }
+end
+run({ mkc("有", 0, 1), mkc("要", 0, 1), mkshadow("有", "🈶") }, "y", 1)
+local pd = {}
+for i, c in ipairs(OUT) do pd[c.text] = i end
+check("D1 emoji 影子不插到真身之前（🈶 在 有/要 之后）",
+      pd["🈶"] and pd["有"] and pd["要"]
+          and pd["🈶"] > pd["有"] and pd["🈶"] > pd["要"],
+      order())
+
 -- C：长句槽位 2sn + FREECE 同跑（全句路径前缀候选多）
 run({ mkc("今天", 0, 7), mkc("天气", 7, 13) }, "jintiantianqi", 13)
 local nbg = 0

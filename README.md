@@ -1,5 +1,16 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-15 修复整句模式 1 码 emoji 影子候选插到最前（与源码同步）**——
+> - 根因：`simplifier@emoji` 产出 ShadowCandidate（显示文本为 emoji 单码点，
+>   start/end 继承原词）。1 码输入真实汉字读音是 slice 前缀 → tier1；emoji
+>   文本不在读音表 → `single_char_exact_reading` 返回 -1 → 误判 tier0 整读层
+>   （排序链 tier 先于 CE）→ emoji 全部排到最前。
+> - 修复：新增 `cand_evidence_text(c)`（`uniquified/shadow/simplified` 用
+>   `c:get_genuines()` 剥真身文本），tier 判定、CE tokenize/读音支持/补算队列
+>   与评分查表统一用证据文本；emoji 与真身同层同证据、稳定排序紧邻真身。
+> - `smoke_sent_rank.lua` 新增 D1 回归（mock 影子 🈶→有，1 码 y，断言 emoji
+>   不插到真身之前）；`smoke_sent_rank` 9/9、`smoke_beam_filter` 28/28 等全过。
+>
 > **2026-12-15 上文管理简化 + 恢复已确认段作临时上下文（已推送）**——
 > - 删除恒假旧管线（ngram 组句 / 前缀软确认 / 句子 CE / native_sent /
 >   prefix_dyn）与旧统一回退（`RIME_LLM_CTX_UNIFIED/CAP/ANCHOR`、`min_tokens`）；
