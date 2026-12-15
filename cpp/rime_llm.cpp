@@ -2616,6 +2616,7 @@ static int g_cloud_result_state = 0;  // 0 none / 1 computing / 2 ready
 static long long g_cloud_result_gen = -1;
 static std::string g_cloud_result_text;
 static double g_cloud_result_p = 0.0;
+static std::atomic<bool> g_cloud_hint_cfg{true};  // 异步计算条（cloud_hint，默认开）
 static std::atomic<bool> g_cloud_worker_started{false};
 static const bool g_cloud_auto_on = [] {
   const char *e = getenv("RIME_LLM_AUTO_REBEAM");
@@ -2884,6 +2885,15 @@ static void cloud_hint_update(int state, const std::string &text,
     return !(e && e[0] == '0');
   }();
   if (!ui_on) return;
+  if (!g_cloud_hint_cfg.load()) {
+    // 异步计算条开关关闭：只隐藏提示条，不停止后台精算。
+    CloudHintState &st = cloud_hint();
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.text.clear();
+    st.visible = false;
+    if (st.hwnd) PostMessageW(st.hwnd, WM_APP + 1, 0, 0);
+    return;
+  }
   CloudHintState &st = cloud_hint();
   if (state != 1 && (state != 2 || text.empty())) {
     // 隐藏请求不创建窗口线程（首次键前的 reset 不落盘/不建窗）。
@@ -2992,6 +3002,18 @@ static int lua_cloud_rebeam_submit(lua_State *L) {
   }
   g_cloud_cv.notify_all();
   cloud_hint_update(1, "", job.key_disp);  // 立即显示「计算中」
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+// llm.cloud_set_hint_enabled(on)：异步计算条开关（方案 llm_rerank/cloud_hint；
+// 2026-12-15 用户令，仅整句模式）。关 = 隐藏提示条，后台精算与选重键照常。
+static int lua_cloud_set_hint_enabled(lua_State *L) {
+  bool on = true;
+  if (lua_isboolean(L, 1)) on = lua_toboolean(L, 1) != 0;
+  else if (lua_isnumber(L, 1)) on = lua_tonumber(L, 1) != 0;
+  g_cloud_hint_cfg.store(on);
+  if (!on) cloud_hint_update(0, "", "");
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -3556,6 +3578,7 @@ static int lua_index(lua_State * L) {
     else if (strcmp(key, "cloud_rebeam_submit") == 0) lua_pushcfunction(L, lua_cloud_rebeam_submit);
     else if (strcmp(key, "cloud_rebeam_query") == 0)  lua_pushcfunction(L, lua_cloud_rebeam_query);
     else if (strcmp(key, "cloud_rebeam_reset") == 0)  lua_pushcfunction(L, lua_cloud_rebeam_reset);
+    else if (strcmp(key, "cloud_set_hint_enabled") == 0) lua_pushcfunction(L, lua_cloud_set_hint_enabled);
     else if (strcmp(key, "model_path") == 0) lua_pushstring(L, g_model_path.c_str());
     else if (strcmp(key, "max_ctx") == 0)   lua_pushinteger(L, g_max_ctx_tokens);
     else if (strcmp(key, "n_threads") == 0) lua_pushinteger(L, g_n_threads);
@@ -4308,6 +4331,8 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     lua_setfield(L, -2, "cloud_rebeam_query");
     lua_pushcfunction(L, lua_cloud_rebeam_reset);
     lua_setfield(L, -2, "cloud_rebeam_reset");
+    lua_pushcfunction(L, lua_cloud_set_hint_enabled);
+    lua_setfield(L, -2, "cloud_set_hint_enabled");
 
     // N-gram 组句器（2026-11-23 整句模式第②段）：load/sentences/status
     lua_pushcfunction(L, lua_ngram_load);

@@ -258,6 +258,9 @@ local cfg = {
     -- 第二句显示阈值（2026-12-15 用户令 sent_c2_tau）：p2 ≥ 阈值才显示，
     -- 值域 [0,1]，默认 0.01（0 = 恒显示旧行为）。
     sent_c2_tau      = 0.01,
+    -- 异步计算条开关（2026-12-15 用户令 cloud_hint，仅整句模式）：默认开；
+    -- 关 = 只隐藏独立提示条，后台自动精算与精算选重键仍照常工作。
+    cloud_hint       = true,
 }
 
 -- ============================================================
@@ -912,6 +915,11 @@ local function init_config(env)
     -- min_tokens 不再从 schema 读取（2026-09-30 用户配置面移除；固定 C++ 默认 1）
     local dbg = sc:get_bool("llm_rerank/debug_fusion")
     if dbg ~= nil then cfg.debug_fusion = dbg end
+    -- 异步计算条开关（2026-12-15 用户令 cloud_hint）：缺键默认开；
+    -- env RIME_LLM_CLOUD_HINT=0 兼容旧 A/B 旋钮。
+    local ch = sc:get_bool("llm_rerank/cloud_hint")
+    if ch ~= nil then cfg.cloud_hint = ch else cfg.cloud_hint = true end
+    if os.getenv("RIME_LLM_CLOUD_HINT") == "0" then cfg.cloud_hint = false end
     -- 整句模式开关（2026-11-22 取代 two_code_sentence）：新键优先；旧键只在
     -- 新键未配置时兜底一次（真机旧方案 two_code_sentence: true 直升整句模式，
     -- 保存后自然换新键——避免硬忽略造成已启用整句的机器静默退化）
@@ -1679,6 +1687,10 @@ local function cloud_schedule(llm, sc, cfg, input, code, ctx, base_top)
     if type(llm) ~= "table"
             or type(llm.cloud_rebeam_submit) ~= "function" then
         return false
+    end
+    -- 异步计算条开关每键同步（方案 cloud_hint；缺键默认开）
+    if llm.cloud_set_hint_enabled then
+        pcall(llm.cloud_set_hint_enabled, cfg.cloud_hint ~= false)
     end
     if os.getenv("RIME_LLM_AUTO_REBEAM") == "0" then return false end
     local key = cloud_key_spec(sc)

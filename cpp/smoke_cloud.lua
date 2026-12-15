@@ -126,6 +126,11 @@ package.path = package.path .. ";../user/?.lua"
 dofile("../user/llm_processor.lua")
 
 -- ① C++ 后台提交/查询/重置（typo 码：全量精算纠错）
+check("C0 cloud_set_hint_enabled 导出",
+      type(llm.cloud_set_hint_enabled) == "function")
+check("C0b hint 开关可关/可开",
+      llm.cloud_set_hint_enabled(false) == true
+      and llm.cloud_set_hint_enabled(true) == true)
 local CODE = "jintiandetinaqi"
 llm.cloud_rebeam_reset()
 local ok_sub = llm.cloud_rebeam_submit(CODE, "", {
@@ -192,6 +197,16 @@ local st_old = llm.cloud_rebeam_query(CODE, CODE)
 check("F5 输入变化后旧隐藏句失效", st_old == 0, tostring(st_old))
 local st_new = llm.cloud_rebeam_query(CODE2, CODE2)
 check("F6 新输入进入计算中(1)", st_new == 1, tostring(st_new))
+llm.cloud_rebeam_reset()
+
+-- 异步计算条关闭（cloud_hint=false）：后台精算仍照常调度
+OUT = {}
+local CODE3 = "woshizhongguoren"
+filter(mktrans({ mkc("我是中国人", 0, #CODE3) }), mkenv(CODE3, #CODE3))
+local st_h0 = llm.cloud_rebeam_query(CODE3, CODE3)
+-- 注：mkenv 不提供 cloud_hint 键（缺键默认开）；此处仅验证缺键默认与调度
+check("F7 缺键 cloud_hint 默认不阻断调度", st_h0 == 1 or st_h0 == 2,
+      tostring(st_h0))
 llm.cloud_rebeam_reset()
 
 print(string.format("PASS=%d FAIL=%d", OK, FAIL))

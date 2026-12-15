@@ -377,10 +377,13 @@ $PARAM_DEFAULTS = [ordered]@{
   # 全量精算每键后台自动执行、隐藏槽位 + 独立提示条；本键选取精算句。
   # 缺键/默认 = 反引号；显式空串 = 关闭自动精算与选重。
   rebeam_key = '`'
+  # 2026-12-15：异步计算条开关 cloud_hint（仅整句模式显示/生效；默认开；
+  # 关 = 只隐藏独立提示条，后台自动精算与精算选重键仍照常工作）。
+  cloud_hint = $true
 }
 $PARAM_INT_KEYS  = @("cpu_cores","sent_beam")
 $PARAM_DBL_KEYS  = @("sent_c2_tau")
-$PARAM_BOOL_KEYS = @("sentence_mode","xingma","debug_fusion","ngram_group","prefix_confirm")
+$PARAM_BOOL_KEYS = @("sentence_mode","xingma","debug_fusion","ngram_group","prefix_confirm","cloud_hint")
 # 字符串型参数（不做数值解析，原样写回；空串合法）
 $PARAM_STR_KEYS  = @("code_pattern","rebeam_key")
 
@@ -453,6 +456,8 @@ function Update-LlmSection([string]$schemaPath, [hashtable]$p, [string]$modelPat
   $rk = [string]$p.rebeam_key
   if ($rk) { $sec += "  rebeam_key: " + (Convert-ToYamlScalar $rk) }
   else { $sec += "  rebeam_key: ''" }
+  if ($p.cloud_hint -eq $false) { $sec += "  cloud_hint: false" }
+  else { $sec += "  cloud_hint: true" }
   if ($modelPath) { $sec += "  model_path: " + (Convert-ToYamlPath $modelPath) }
   else { $sec += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
   $out = @()
@@ -518,6 +523,7 @@ function Get-LlmCfgLines([string]$modelPath, $prior, [bool]$enabled = $true) {
   $rk = [string]$d.rebeam_key
   if ($rk) { $l += "  rebeam_key: " + (Convert-ToYamlScalar $rk) }
   else { $l += "  rebeam_key: ''" }
+  $l += "  cloud_hint: $(if ($d.cloud_hint) { 'true' } else { 'false' })"
   if ($modelPath) { $l += "  model_path: " + (Convert-ToYamlPath $modelPath) }
   else { $l += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
   return $l
@@ -1229,6 +1235,7 @@ function Run-InstallerGui {
   $tipMaxCand = "整句档参数（2026-12-15）：`n· 组句束宽 sent_beam（4-8，默认 4）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本。每键常规排序后还会后台自动做一次 beam10 全量精算（隐藏槽位、独立提示条，不改常规候选框）。`n字词模式无配置项：CE 固定 32 行/步、CE1-3 三步（CE1 免费），该项已退出配置面。"
   $tipRebeam = "精算选重键（仅整句模式显示/生效；方案 llm_rerank/rebeam_key）：每键常规排序后后台自动 beam10 全量精算（纠错并入；独立提示条显示「计算中/精算句」，不占常规候选框）。`n就绪后按此键提交精算句；计算中按键不等待、下一键照常输入并取消旧任务。`n填单个字符（如反引号、分号）或 Rime 键名（如 grave / F9，支持 Control+grave）；默认反引号。`n显式清空 = 关闭自动精算与选重（环境变量 RIME_LLM_REBEAM=0 亦可关闭）。"
   $tipC2Tau = "第二句显示阈值（仅整句模式显示/生效；方案 sent_c2_tau）：`n第二句自身概率 p2 ≥ 阈值才显示为候选 2（否则只保留首选句）。`n范围 0-1，默认 0.01（1%）；0 = 恒显示第二句。`n低概率第二句多为束搜索边缘假设（首选句近满信时尤甚）。"
+  $tipCloudHint = "异步计算条（仅整句模式显示/生效；方案 cloud_hint）：`n开启 = 每键后台自动精算时，在候选框外显示独立小提示条`n（计算中显示「精算中…」；就绪且与首选不同显示「选重键 精算：句子」）。`n关闭 = 只隐藏该提示条；后台自动精算与精算选重键仍照常工作。`n默认开启（环境变量 RIME_LLM_CLOUD_HINT=0 亦可关闭）。"
   $tipCores = "推理用的 CPU 线程数（默认 4）。范围 1~本机逻辑核（超出自动钳到逻辑核；建议不超过物理核）；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
   $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 生产字词口径：20 个 3-token 候选 × CE2+CE3 两步，预填充不计、ctx 固定 0——上文长度不影响每行边际与步地板）`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n整句模式不限制输入编码（编码匹配配置项隐藏且不生效）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
@@ -1419,6 +1426,10 @@ function Run-InstallerGui {
   $txtC2Tau = Add-Ctl "TextBox" "" $g2 376 85 56 22
   $script:tip.SetToolTip($txtC2Tau, $tipC2Tau)
   $helpC2Tau = Add-Help $g2 $tipC2Tau 436 87
+  # 异步计算条开关（2026-12-15 用户令 cloud_hint；仅整句模式显示/生效）
+  $chkCloudHint = Add-Ctl "CheckBox" "异步计算条" $g2 470 87 96 22
+  $script:tip.SetToolTip($chkCloudHint, $tipCloudHint)
+  $helpCloudHint = Add-Help $g2 $tipCloudHint 570 89
   $script:modeSuppress = $false
   $script:prevMode = 0   # 0 字词 / 1 音码整句 / 2 形码整句（2026-12-08 三档）
   $rbWord.Checked = $true
@@ -1459,6 +1470,8 @@ function Run-InstallerGui {
     $lblC2Tau.Visible = $on
     $txtC2Tau.Visible = $on
     $helpC2Tau.Visible = $on
+    $chkCloudHint.Visible = $on
+    $helpCloudHint.Visible = $on
   }
   $script:onModeRowChanged = {
     if ($script:modeSuppress) { return }
@@ -1567,6 +1580,7 @@ function Run-InstallerGui {
   $script:slotBeam = "4"
   $lblMaxCand.Text = "组句束宽(4-8):"
   $txtMaxCand.Text = $script:slotBeam
+  $chkCloudHint.Checked = [bool]$PARAM_DEFAULTS["cloud_hint"]
   & $script:showMaxCandRow ($dm -ge 1)
   & $script:showSentRows ($dm -ge 1)
   & $script:showCodePatRow ($dm -lt 1)
@@ -1670,6 +1684,7 @@ function Run-InstallerGui {
     # sentence_mode + xingma 的组合，签名按档位记即可。
     $parts += [string]$(if ($rbXmSent.Checked) { 2 } elseif ($rbSent.Checked) { 1 } else { 0 })
     $parts += [string]$chkDebug.Checked
+    $parts += [string]$chkCloudHint.Checked
     $parts += $cmbModel.Text.Trim()
     return ($parts -join "|")
   }
@@ -1743,6 +1758,7 @@ function Run-InstallerGui {
     $script:prevMode = $vm
     $chkEnabled.Checked = $v.enabled
     $chkDebug.Checked = $v.debug_fusion
+    $chkCloudHint.Checked = [bool]$v.cloud_hint
     # 编码匹配：方案值原样回填（仅字词模式显示/生效；2026-12-15 用户令：
     # 整句模式不限制编码，不再锁定 .{2,}）。
     $txtCodePat.Enabled = $true
@@ -2023,6 +2039,7 @@ function Run-InstallerGui {
     $p.ngram_group = $false
     $p.prefix_confirm = $false
     $p.debug_fusion = $chkDebug.Checked
+    $p.cloud_hint = $chkCloudHint.Checked
     # 2026-12-15 用户令：整句模式不限制编码（不再强制写 code_pattern；保留
     # 字词模式配置原值即可，引擎侧整句模式忽略该键）。
     # ③ 模型路径：空 = 默认；非空必须是绝对路径（相对路径运行期必然加载失败）
