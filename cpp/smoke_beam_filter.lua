@@ -35,6 +35,7 @@ local function simp_filters()
       return { get_string = function() return names[i] end }
     end }
 end
+local CFG_TAU = nil   -- 2026-12-15：配置项 sent_c2_tau 测试桩（nil = 方案缺键）
 local function mkenv(input, seg, stale_ngram)
   return {
     engine = {
@@ -48,6 +49,10 @@ local function mkenv(input, seg, stale_ngram)
         end,
         get_int = function(_, k)
           if k == "llm_rerank/ce_cands" then return 5 end
+          return nil
+        end,
+        get_double = function(_, k)
+          if k == "llm_rerank/sent_c2_tau" then return CFG_TAU end
           return nil
         end,
         get_string = function(_, k)
@@ -169,6 +174,44 @@ do
         OUT[2] and tostring(OUT[2].comment))
 end
 _G.llm_sent_c2_tau = nil
+-- 2026-12-15 用户令：整句模式不限制输入编码——mock code_pattern='.{2,}' 下
+-- 1 码输入也应触发 LLM 推理（整句模式忽略 code_pattern；字词模式仍受约束）。
+run({ mkc("无", 0, 1), mkc("未", 0, 1) }, "w", 1)
+do
+  local nwb = 0
+  for _, c in ipairs(OUT) do
+    if c.type == "ngram_group" then nwb = nwb + 1 end
+  end
+  local w = lastw()
+  check("A5 整句模式 1 码也推理（忽略 code_pattern）",
+        nwb >= 1 and w and w.status == "ok",
+        "nbeam=" .. nwb .. " status=" .. tostring(w and w.status))
+end
+-- 2026-12-15 配置项 sent_c2_tau：方案值 0 → 恒显示第二句；方案值 1 → 隐藏
+-- 低概率第二句（jintiantianqi p2<1）；缺键回落默认 0.01（A3 已验隐藏）。
+CFG_TAU = 0
+run({ mkc("今天", 0, 7), mkc("天气", 7, 13), mkc("金田", 0, 7) },
+    "jintiantianqi", 13)
+do
+  local nb = 0
+  for _, c in ipairs(OUT) do
+    if c.type == "ngram_group" then nb = nb + 1 end
+  end
+  check("A3e 配置 sent_c2_tau=0：显示第二句（nbeam>=2）", nb >= 2,
+        "nbeam=" .. nb)
+end
+CFG_TAU = 1
+run({ mkc("今天", 0, 7), mkc("天气", 7, 13), mkc("金田", 0, 7) },
+    "jintiantianqi", 13)
+do
+  local nb = 0
+  for _, c in ipairs(OUT) do
+    if c.type == "ngram_group" then nb = nb + 1 end
+  end
+  check("A3f 配置 sent_c2_tau=1：隐藏低概率第二句（nbeam==1）", nb == 1,
+        "nbeam=" .. nb)
+end
+CFG_TAU = nil
 
 -- B：jttqzm 不全自信 → 候选 2 = 最长自信前缀（span 截断）
 -- 2026-12-04 统一上文规则：空上文垫「。」锚（原裸 BOS），jttqzm 首选

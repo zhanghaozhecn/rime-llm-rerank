@@ -316,6 +316,9 @@ local cfg = {
                               -- 生效**；资产缺失（用户目录 llm_ngram\）自动关闭
     -- freq_beta 不再从 schema 读取（2026-11-05 用户配置面移除，标定产物退出配置面）
     -- → 内置常数 FREQ_BETA；方案里残留旧行读取端忽略，保存/重建节时剥除
+    -- 第二句显示阈值（2026-12-15 用户令 sent_c2_tau）：p2 ≥ 阈值才显示，
+    -- 值域 [0,1]，默认 0.01（0 = 恒显示旧行为）。
+    sent_c2_tau      = 0.01,
 }
 
 -- ============================================================
@@ -853,6 +856,9 @@ end
 -- 老版本 DLL 无 match_code 时回退 Lua 模式（用 find 的全串匹配 + 首尾锚定）。
 -- 空模式 = 总是匹配（与源码版一致）。
 local function match_code_pattern(code)
+    -- 2026-12-15 用户令：整句模式不限制输入编码（忽略 code_pattern，1 码起
+    -- 也参与重排）；code_pattern 只作用于字词模式。
+    if cfg.sentence_mode then return true end
     local pat = cfg.code_pattern
     if not pat or pat == "" then return true end
     if llm and llm.match_code then
@@ -948,6 +954,21 @@ local function init_config(env)
         local eb = tonumber(os.getenv("RIME_LLM_SENT_BEAM") or "")
         cfg.sent_beam = (eb and eb >= 1 and eb <= 32) and eb or 4
     end
+    -- 第二句显示阈值（2026-12-15 用户令 sent_c2_tau 配置项）：整句模式
+    -- 第二句自身概率 p2 ≥ 阈值才显示（0 = 恒显示）；值域钳 [0,1]，默认
+    -- 0.01。方案缺键回落 env RIME_LLM_SENT_C2_TAU（A/B 旋钮）→ 0.01。
+    -- （lua_host 冒烟桩无 get_double 方法 → 守卫后回落默认/env）
+    local c2t = sc.get_double and sc:get_double("llm_rerank/sent_c2_tau")
+    if c2t ~= nil then
+        if c2t < 0 then c2t = 0 elseif c2t > 1 then c2t = 1 end
+        cfg.sent_c2_tau = c2t
+    else
+        local et = tonumber(os.getenv("RIME_LLM_SENT_C2_TAU") or "")
+        if et then
+            if et < 0 then et = 0 elseif et > 1 then et = 1 end
+        end
+        cfg.sent_c2_tau = et or 0.01
+    end
     v = sc:get_int("llm_rerank/cpu_cores")
     if v then cfg.cpu_cores = v end
     -- min_tokens 不再从 schema 读取（2026-09-30 用户配置面移除；固定 C++ 默认 1）
@@ -965,10 +986,9 @@ local function init_config(env)
         local tcs = sc:get_bool("llm_rerank/two_code_sentence")
         if tcs ~= nil then cfg.sentence_mode = tcs end
     end
-    -- 整句模式锁定编码匹配（2026-11-22 用户定案）：sentence_mode on 时
-    -- code_pattern 恒 '.{2,}'（2 码起参与重排），上方读取的方案节该行被
-    -- 覆盖（手改 yaml 也不生效）；off 时方案节值生效
-    if cfg.sentence_mode then cfg.code_pattern = '.{2,}' end
+    -- 2026-12-15 用户令：整句模式**不限制输入编码长度**（原锁定 '.{2,}' 改
+    -- 为忽略 code_pattern——1 码起也参与推理；方案节该行仍原样保留/回写，
+    -- 仅字词模式生效，见 match_code_pattern）。
     -- 前缀自动确认（2026-11-30 恢复独立键）：缺省跟随 ngram_group（旧方案
     -- 不写该键 → 行为不变）；显式 false = 只组句/句子 CE，不自动确认。
     -- N-gram 组句候选（2026-11-23 整句模式第②段）：开关 + 只需在整句模式。
@@ -2896,7 +2916,9 @@ return function(translation, env)
     -- 协议 v11（2026-12-15 同步源码 12.15-1）：直通 L 行实际推理上文尾
     -- （layer 评分后由 llm.get_ctx_used 取实际使用的 tail）。
     local pass_ctx_used = ""
-    if beam_mode and simp_on and pattern_ok and #code >= 2
+    if beam_mode and simp_on and pattern_ok
+            -- 2026-12-15 用户令：整句模式不限制输入编码（移除 #code>=2 门，
+            -- 1 码起也做 beam 推理；code_pattern 在整句模式亦忽略）。
             -- 2026-12-04 词典读音推导：门放宽到字母 + 声调数字（1-5）+
             -- 调键别名（- / < \ ; , >）——带调方案（terra 类）的原始码含
             -- 非字母字符，旧 ^[a-z]+$ 把整方案挡在 beam 外（源码版无此门，
@@ -3053,12 +3075,13 @@ return function(translation, env)
                 local mode = _G.llm_sent_slots
                         or os.getenv("RIME_LLM_SENT_SLOTS") or "2sn"
                 local tau = tonumber(_G.llm_sent_c2_tau)
-                        or tonumber(os.getenv("RIME_LLM_SENT_C2_TAU")) or 0.01
+                        or tonumber(cfg.sent_c2_tau) or 0.01
                 -- 候选 2 显示门（2026-12-14 用户令，源码版同构；同日修订取
-                -- **第二句自身概率**）：第二句概率 < 1% = 束搜索的边缘假设
-                --（首选句近满信时尤甚），正是「不合理第二句」的主体 → 不
-                -- 显示；≥ 1% 才放。env `RIME_LLM_SENT_C2_TAU` / _G 同名覆盖
-                --（0 = 恒显示旧行为）。
+                -- **第二句自身概率**；2026-12-15 用户令改为方案配置项
+                -- sent_c2_tau，默认 0.01，值域 0-1）：第二句自身概率低于
+                -- 阈值 = 束搜索的边缘假设（首选句近满信时尤甚），正是
+                -- 「不合理第二句」的主体 → 不显示。_G.llm_sent_c2_tau 保留
+                -- 为冒烟/A-B 覆盖（0 = 恒显示旧行为）。
                 local c2_ratio = tonumber(os.getenv("RIME_LLM_SENT_C2_RATIO"))
                         or 1e9   -- 默认关（p2/p1 ≤ 1）
                 local s2 = br.sentences and br.sentences[2]
