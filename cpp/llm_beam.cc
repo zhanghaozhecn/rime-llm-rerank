@@ -46,7 +46,7 @@ static const bool kBeamCeLseOff = [] {
   return !(e && e[0] == '0');
 }();
 
-// 稀疏 head（2026-12-11）：beam 步只算 lattice 边/闭合标点的 logits（gather
+// 稀疏 head（2026-12-11）：beam 步只算 lattice 边的 logits（gather
 // 输出词表行）；CE/ctx 保持满 head。与 kBeamRows 互斥。A/B：=0 关闭。
 static const bool kSparseHead = [] {
   const char *e = getenv("RIME_LLM_SPARSE_HEAD");
@@ -444,7 +444,6 @@ struct Beam::Impl {
   // 独立锁（与 ctx_mu 无关）。
   std::unordered_map<std::string, std::vector<std::vector<std::string>>> sup;
   mutable std::mutex sup_mu;
-  int closure_ids[4] = {-1, -1, -1, -1};
   int beam = 8;
   // 纠错编辑边（2026-12-14 插件同步）：一次性全量重算（`` ` ``）时由
   // bridge 置位、Run 后恢复；按键路径保持 false（源码 12-09 通道语义）。
@@ -836,12 +835,6 @@ bool Beam::Init(llama_model *model, const llama_vocab *vocab, int n_threads,
   }
   base_entries.clear();
   base_entries.shrink_to_fit();
-
-  const char *cl[4] = {"。", "，", "？", "！"};
-  for (int i = 0; i < 4; i++) {
-    auto it = s.tok_id.find(cl[i]);
-    s.closure_ids[i] = it == s.tok_id.end() ? -1 : (int)it->second;
-  }
 
   ready_ = !s.trie.empty() && s.trie[0].child.size() > 0;
   beam_log("beam: init ok vocab=%d trie_nodes=%d syls=%d trad=%d beam=%d",
@@ -1807,17 +1800,11 @@ bool Beam::RunLocked(const std::string &code,
     }
   }
 
-  std::vector<uint32_t> cids;
-  for (int i = 0; i < 4; i++)
-    if (s.closure_ids[i] >= 0) cids.push_back((uint32_t)s.closure_ids[i]);
-
-  // 稀疏 head 的 id 集：该位置的格边 token + 终态的闭合标点（去重）
+  // 稀疏 head 的 id 集：该位置的格边 token（去重）
   auto make_sparse_ids = [&](int pos) {
     std::vector<int32_t> ids;
     if (pos < n)
       for (const auto &e : edges[(size_t)pos]) ids.push_back((int32_t)e.tid);
-    if (pos == n)
-      for (uint32_t t : cids) ids.push_back((int32_t)t);
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     return ids;
@@ -2115,33 +2102,6 @@ bool Beam::RunLocked(const std::string &code,
     }
 
     if (pos == n) {
-      if (!cids.empty()) {
-        for (int i = 0; i < m; i++) {
-          const float *lg = logits_of(i);
-          if (!lg) continue;
-          double best = -INFINITY;
-          for (uint32_t t : cids)
-            best = (std::max)(best, (double)(lg[t] - kLogZ));
-          double se = 0.0;
-          for (uint32_t t : cids) se += std::exp((double)(lg[t] - kLogZ) - best);
-          double lse = best + std::log((std::max)(se, 1e-12));
-          double cl = (std::max)(-9.5, (std::min)(0.0, lse));
-          // 2026-12-14 同步源码版（单字排序）：**单 token 句闭合标点项降权**
-          // 0.5——单字输入整句就是一个 token，该项退化为 P(。|字)（既非字频
-          // 也非上文推理；全开时把名词性生僻字顶到首选，全关时反过来）。
-          // 权重由 93 码普查定（0.5 最优）。A/B：RIME_LLM_SENT_CLOSE1=0|1。
-          static const double close1_w = [] {
-            const char *e = getenv("RIME_LLM_SENT_CLOSE1");
-            double v = (e && *e) ? atof(e) : 0.5;
-            if (v < 0.0) v = 0.0;
-            if (v > 1.0) v = 1.0;
-            return v;
-          }();
-          double cl_term = 1.05 * cl;
-          if (active[(size_t)i].tseq.size() == 1) cl_term *= close1_w;
-          active[(size_t)i].lm += cl_term;
-        }
-      }
       std::sort(active.begin(), active.end(), [](const Hyp &a, const Hyp &b) {
         double ta = a.total(), tb = b.total();
         if (ta != tb) return ta > tb;

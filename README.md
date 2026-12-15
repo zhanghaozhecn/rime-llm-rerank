@@ -1,5 +1,13 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-15 已同步源码 v2026.12.15-2：删除句末闭合项（wx1000 消融退化 0.1pp）**——
+> - 源码版 wx1000 A/B（当前构建、beam4、逐句 32-token 上文、1000 句）：
+>   开 927/1000（SER 7.30%）vs 关 926/1000（SER 7.40%），净 +1 句（0.1pp），
+>   按用户令整项删除。插件镜像 `cpp/llm_beam.cc` 移除 `pos==n` 闭合项及
+>   `closure_ids`/`cids`（含 `RIME_LLM_SENT_CLOSE1` 单 token 降权）。
+> - `rime_llm.dll` = **`9eccf4c9`**（已同步 `user\`）；`smoke_beam_filter`
+>   25/25（B1 首选随之为 `今天天气这么`）、`smoke_sent_rank` 8/8。
+>
 > **2026-12-15 同步源码 v2026.12.15-1（rebeam_key 配置键 + 调试协议 v11 + comment/文案对齐；提交 `a02dfe8` 已推送）**：
 > - **全量重算键配置化**：方案 `llm_rerank/rebeam_key`（单键字符或 Rime
 >   键名，支持 `Control+grave` 等修饰；**空/缺键 = 不开启全量重算**）。
@@ -98,7 +106,8 @@
 >   CE+istop 82/2.215；雾凇 rime_ice 两臂逐码一致。A/B：
 >   `RIME_LLM_SENT_NOC_CE=1` 恢复旧行为。
 > - 调试 comment 仍可用（`L<span>[c][p][*] CE.. b.. f.. u..` / 句子
->   `P<概率> S sc.. CE..`），`RIME_LLM_SENT_CLOSE1` 单 token 闭合项 0.5、
+>   `P<概率> S sc.. CE..`），`RIME_LLM_SENT_CLOSE1` 单 token 闭合项 0.5
+>   （2026-12-15 随闭合项整项删除）、
 >   异手门 `RIME_LLM_CORR_TRANS_HAND`、音节对边（跨音节换位）同批落地。
 > - 冒烟：beam_filter 25/25、sent_rank 8/8、pkeys/dict_lex/beam/beam_uf 全过。
 >
