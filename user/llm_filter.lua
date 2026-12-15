@@ -2893,6 +2893,9 @@ return function(translation, env)
     -- 直通分支的调试数据源（2026-12-07）：beam 结果 br 在上面的 pcall 块里
     -- 是局部的，engine_order 直通分支拿不到 → 提到这一层供 L/B 行发射。
     local beam_dbg = nil
+    -- 协议 v11（2026-12-15 同步源码 12.15-1）：直通 L 行实际推理上文尾
+    -- （layer 评分后由 llm.get_ctx_used 取实际使用的 tail）。
+    local pass_ctx_used = ""
     if beam_mode and simp_on and pattern_ok and #code >= 2
             -- 2026-12-04 词典读音推导：门放宽到字母 + 声调数字（1-5）+
             -- 调键别名（- / < \ ; , >）——带调方案（terra 类）的原始码含
@@ -3489,12 +3492,15 @@ return function(translation, env)
                                 end
                             end
                         end
+                        local ntmap = nil
                         if ce_steps >= 2 and #texts > 0 and llm.tok_count then
                             local okn, nt = pcall(llm.tok_count, texts)
                             if okn and type(nt) == "table" then
                                 local keep = {}
+                                ntmap = {}
                                 for ci, t in ipairs(texts) do
                                     local nk = tonumber(nt[ci]) or 1
+                                    ntmap[t] = nk
                                     -- byte 后备不算 CE 证据（2026-12-14 用户
                                     -- 令，源码同构）：token 数 > 字数 = 候选
                                     -- 含词表外字（逐字节 3 token），字节续加
@@ -3517,12 +3523,36 @@ return function(translation, env)
                             if okc and llm.get_scores then
                                 local okg, scm = pcall(llm.get_scores)
                                 if okg and type(scm) == "table" then
+                                    local ce3m = nil
+                                    if llm.get_ce3 then
+                                        local ok3, m3 = pcall(llm.get_ce3)
+                                        if ok3 and type(m3) == "table" then
+                                            ce3m = m3
+                                        end
+                                    end
                                     for _, x in ipairs(items) do
                                         local v = scm[x.c.text]
                                         if type(v) == "number"
                                                 and v > -1e9 then
                                             x.cov = 1
                                             x.cev = -v   -- score = -加权 CE
+                                            local c3 = ce3m and ce3m[x.c.text]
+                                            if type(c3) == "table" then
+                                                x.ce1 = tonumber(c3[1])
+                                                x.ce2 = tonumber(c3[2])
+                                                x.ce3 = tonumber(c3[3])
+                                            end
+                                            local ntx = ntmap and ntmap[x.c.text]
+                                            if ntx and ce_steps > 0
+                                                    and ntx > ce_steps then
+                                                x.tailw = 0.20 * (ntx - ce_steps)
+                                            end
+                                        end
+                                    end
+                                    if llm.get_ctx_used then
+                                        local oku, cu = pcall(llm.get_ctx_used)
+                                        if oku and type(cu) == "string" then
+                                            pass_ctx_used = cu
                                         end
                                     end
                                 end
@@ -3557,35 +3587,32 @@ return function(translation, env)
                         -- 计算（协议 C 行尾 / 诊断），只是不参与排序。
                         return a.i < b.i
                     end)
-                    -- 调试模式候选 comment（2026-12-14 用户令，源码 ③ 同构）：
-                    -- 类型（层 = 排序第一优先级键）+ 分数分解（CE / CE 偏置 /
-                    -- 衰减词频 / 累计词频）。只在 debug_fusion 开时写；
-                    -- librime-lua 的 Candidate comment 是否可写由运行时 pcall
-                    -- 探测——不可写时静默跳过（诊断仍可走控制台 D 行）。
+                    -- 协议 v11（2026-12-15 同步源码 12.15-1）：排序证据挂到
+                    -- C 行（span/comp/cov + CE 值/分量/尾项 + whit/wrank/wtier）。
+                    for _, x in ipairs(items) do
+                        wtags[x.c] = {
+                            hit = x.hit, rank = x.rank, tier = x.tier,
+                            span = x.span, comp = x.comp,
+                            cov = x.cov or 0, cev = x.cev,
+                            ce1 = x.ce1, ce2 = x.ce2, ce3 = x.ce3,
+                            tailw = x.tailw,
+                        }
+                    end
+                    -- 调试模式候选 comment（2026-12-14 用户令；直通排序口径，
+                    -- 2026-12-15 同步源码 12.15-1）：内容 = 实际排序链：span 数
+                    -- + c=联想/补全 + p=单字前缀简拼/纠错层 + CE 加权值/无证据
+                    -- (-)。istop 已退出排序，CE 偏置/用户词频不在直通排序链，
+                    -- 均不再写进 comment（避免把诊断项误当成排序依据）。只在
+                    -- debug_fusion 开时写；librime-lua 的 Candidate comment 可
+                    -- 写性由运行时 pcall 探测——不可写时静默跳过。
                     if cfg.debug_fusion then
-                        local fe2, bt2 = _G.user_freq_eff, _G.user_unigram_term
-                        local cbt = ce_bias_table()
-                        local sht = ce_share_table()
                         for _, x in ipairs(items) do
-                            local t = x.c.text
-                            local ltag = string.format("L%d%s%s%s", x.span,
+                            local ltag = string.format("L%d%s%s", x.span,
                                 (x.comp == 1) and "c" or "",
-                                (x.tier == 1) and "p" or "",
-                                (t == top_text and top_text ~= "") and "*" or "")
-                            local qcode = cand_query_code(x.c, code, seg_start)
-                            local f = FREQ_BETA * math.log(
-                                1 + ((fe2 and fe2(t, qcode)) or 0))
-                            local u = (bt2 and bt2(t, qcode)) or 0
-                            local b = 0
-                            if x.cov == 1 then
-                                if cbt then b = b + ce_bias_delta(cbt, t, code) end
-                                if sht then b = b + ce_share_delta(sht, x.c, code, seg_start) end
-                            end
+                                (x.tier == 1) and "p" or "")
                             local ce = (x.cov == 1)
                                 and string.format("%.2f", x.cev) or "-"
-                            local cm = string.format(
-                                "%s CE%s b%+.2f f%+.2f u%+.2f", ltag, ce, b,
-                                f, u)
+                            local cm = ltag .. " CE" .. ce
                             pcall(function() x.c.comment = cm end)
                         end
                     end
@@ -3635,12 +3662,11 @@ return function(translation, env)
                            comp_positions(win20, comp_of) .. ";" ..
                            comp_positions(fin20, comp_of))
         end
-        -- 调试可观测性（2026-12-07 用户报障修复）：直通分支在此 return，
-        -- 而 L/C 发送全在下面的层1 块里 → 整句模式调试窗口此前永远空白
-        -- （只剩 S|engine_order 行）。这里按直通语义补发同构 L 头 + B 摘要
-        -- + C 候选行：未计算的项一律空串（查看器显示「—」，不显
-        -- 「0.0 = 14·log1p(0)」这种没算过的公式假象）。B 行与源码版同构，
-        -- 旧查看器 switch 无 B 分支 → 天然忽略。
+        -- 调试可观测性（2026-12-07 用户报障修复；2026-12-15 同步源码
+        -- 协议 v11）：直通分支在此 return，按直通语义补发 L 头（实测耗时 +
+        -- 实际上下文尾）+ B 摘要（尾追候选2 第二句）+ C 候选行（补齐直通
+        -- 排序键：ce/ce1..3/tailw + span/comp/cov；未计算项空串）。旧查看器
+        -- 按字段数兼容。
         if cfg.debug_fusion then
             local eng_rank, seen_e = {}, {}
             for i, c in ipairs(all) do
@@ -3649,13 +3675,16 @@ return function(translation, env)
                     eng_rank[c.text] = i
                 end
             end
+            local lms = (os.clock() - collect_start) * 1000
+            if lms < 0 then lms = 0 end
             live(string.format("L|%s|%s|%s|%s|%s|%s|%.0f|%s|%d|%s|%s",
                 os.date("%H:%M:%S"), live_esc(code), "-",
                 live_esc(ctx_src), live_esc(context),
-                tostring(_G.user_freq_tick or 0), 0, "1", #out, "0", ""))
+                tostring(_G.user_freq_tick or 0), lms, "1", #out, "",
+                live_esc(pass_ctx_used)))
             if beam_dbg then
-                -- 协议 v10（2026-12-09）：B 尾追用户词频状态（与源码版同构）
-                -- uf_on|uf_tick|uf_hits|uf_bonus|rank_n
+                -- 协议 v10/v11：B 尾追用户词频状态 + 第二句槽位
+                -- uf_on|uf_tick|uf_hits|uf_bonus|rank_n|s2_text|s2_p|s2_shown
                 local ufh = type(beam_dbg.uf_hits) == "table"
                             and beam_dbg.uf_hits or {}
                 local ufb = 0
@@ -3664,6 +3693,19 @@ return function(translation, env)
                 end
                 local rn = type(beam_dbg.rank_words) == "table"
                            and #beam_dbg.rank_words or 0
+                local s2t, s2p, s2shown = "", "", "0"
+                local sts = beam_dbg.sent_texts
+                local spp = beam_dbg.sp
+                if type(sts) == "table" and type(sts[2]) == "string"
+                        and sts[2] ~= "" then
+                    s2t = sts[2]
+                    if type(spp) == "table" and type(spp[2]) == "number" then
+                        s2p = string.format("%.4f", spp[2])
+                    end
+                    for _, c in ipairs(out) do
+                        if c.text == s2t then s2shown = "1"; break end
+                    end
+                end
                 live(table.concat({
                     "B", os.date("%H:%M:%S"), live_esc(code),
                     live_esc(beam_dbg.text or ""),
@@ -3677,7 +3719,8 @@ return function(translation, env)
                     tostring(beam_dbg.uf_tick or 0),
                     tostring(#ufh),
                     string.format("%.2f", ufb),
-                    tostring(rn)
+                    tostring(rn),
+                    live_esc(s2t), s2p, s2shown
                 }, "|"))
                 -- U 行：首选路径用户词频命中词（i|word|slice|eff|bonus）
                 for i, h in ipairs(ufh) do
@@ -3694,6 +3737,13 @@ return function(translation, env)
                 end
             end
             local emitted = 0
+            local function ln(v)
+                if type(v) ~= "number" or v ~= v
+                        or v <= -1e307 or v >= 1e307 then
+                    return ""
+                end
+                return string.format("%.3f", v)
+            end
             for i, c in ipairs(out) do
                 if emitted >= 20 then break end
                 emitted = emitted + 1
@@ -3701,15 +3751,24 @@ return function(translation, env)
                 local full = (s == seg_start and e2 == seg_end
                               and not cand_is_sentence(c)) and "1" or "0"
                 local tg = wtags[c]
+                local ce_s, ce1_s, ce2_s, ce3_s, tail_s = "", "", "", "", ""
+                if tg and tg.cov == 1 then
+                    ce_s = ln(tg.cev and -tg.cev or nil)
+                    ce1_s = ln(tg.ce1); ce2_s = ln(tg.ce2); ce3_s = ln(tg.ce3)
+                    if tg.tailw and tg.tailw > 0 then tail_s = ln(tg.tailw) end
+                end
                 live(table.concat({
                     "C", tostring(eng_rank[c.text] or 0), live_esc(c.text),
-                    "", "", "", "", "", full, "0", tostring(i), "1",
-                    "", "", "", "", "", "0", "0", "",
-                    "", "",
+                    "", ce_s, "", "", "", full, "0", tostring(i), "1",
+                    ce1_s, ce2_s, ce3_s, "", "", "0", "0", "",
+                    "", tail_s,
                     live_esc(c.type or ""),
                     tg and tostring(tg.hit) or "0",
                     tg and tostring(tg.rank) or "0",
-                    tg and tostring(tg.tier) or ""
+                    tg and tostring(tg.tier) or "",
+                    tg and tostring(tg.span) or "",
+                    tg and tostring(tg.comp) or "",
+                    tg and tostring(tg.cov or 0) or ""
                 }, "|"))
             end
         end
@@ -4556,7 +4615,14 @@ return function(translation, env)
                     d and live_fmt3(d.sdelta or 0) or "0",
                     -- v7 (2026-11-21): token 边界段显（"词"列：单 token 词原样、
                     -- 真实多 token 词段间 '/'；尾窗透传无 d → 空串，查看器显示原词）
-                    segmap and segmap[c.text] or ""
+                    segmap and segmap[c.text] or "",
+                    -- v11（2026-12-15 同步源码 12.15-1）：f20 ce4 / f21 tailw
+                    -- 空位；f22 type；f23..f28 直通专用位空；f29 = qterm
+                    -- （A5 匹配可信度惩罚项，已进 fused 总分）。
+                    "", "",
+                    live_esc(c.type or ""),
+                    "", "", "", "", "", "",
+                    d and live_fmt3(d.q or 0) or "0.000"
                 }, "|"))
             end
             for i, c in ipairs(out) do live_c(c, i) end

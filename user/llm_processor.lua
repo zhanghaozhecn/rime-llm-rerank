@@ -808,25 +808,126 @@ local function pkeys_commit(env, k)
 end
 _G.llm_pkeys_commit = pkeys_commit   -- 冒烟/排障入口
 
+-- ═══ 全量重算键（2026-12-15 同步源码版 12.15-1）═══
+-- 方案配置 llm_rerank/rebeam_key：单个字符（如 ` / ;）或 Rime 键名
+-- （如 grave / F9，支持修饰如 Control+grave）；**空/缺键 = 不开启全量重算**
+-- （默认）。纠错编辑边已并入全量重算，旧 correction 配置键退场。
+-- env 兼容旧测试旋钮 RIME_LLM_REBEAM：1 = 默认反引号 `，0 = 强制关闭，
+-- 其它非空值 = 直接指定键 spec（A/B/探针）；_G.llm_rebeam == true 保留为
+-- 冒烟钩子（仅配置与 env 都没有时映射默认反引号）。
+local REBEAM_KEY_NAMES = {
+    space = 0x20, exclam = 0x21, quotedbl = 0x22, numbersign = 0x23,
+    dollar = 0x24, percent = 0x25, ampersand = 0x26, apostrophe = 0x27,
+    quoteright = 0x27, parenleft = 0x28, parenright = 0x29,
+    asterisk = 0x2a, plus = 0x2b, comma = 0x2c, minus = 0x2d,
+    period = 0x2e, slash = 0x2f, colon = 0x3a, semicolon = 0x3b,
+    less = 0x3c, equal = 0x3d, greater = 0x3e, question = 0x3f,
+    at = 0x40, bracketleft = 0x5b, backslash = 0x5c,
+    bracketright = 0x5d, asciicircum = 0x5e, underscore = 0x5f,
+    grave = 0x60, quoteleft = 0x60, braceleft = 0x7b, bar = 0x7c,
+    braceright = 0x7d, asciitilde = 0x7e,
+    ["return"] = 0xff0d, enter = 0xff0d, tab = 0xff09,
+    backspace = 0xff08, escape = 0xff1b, delete = 0xffff,
+    insert = 0xff63, home = 0xff50, ["end"] = 0xff57,
+    left = 0xff51, up = 0xff52, right = 0xff53, down = 0xff54,
+    prior = 0xff55, page_up = 0xff55, next = 0xff56,
+    page_down = 0xff56,
+}
+for i = 1, 12 do REBEAM_KEY_NAMES["f" .. i] = 0xffbd + i end
+
+local function trim_ws(s)
+    return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- 解析键 spec → { keycode, ctrl, alt, shift }；空/无法解析 → nil（关闭）
+local function parse_rebeam_spec(spec)
+    spec = trim_ws(spec)
+    if spec == "" then return nil end
+    if #spec == 1 then
+        return { keycode = spec:byte(1), ctrl = false, alt = false,
+                 shift = false }
+    end
+    local parts = {}
+    local pos = 1
+    while true do
+        local i = spec:find("+", pos, true)
+        if not i then
+            parts[#parts + 1] = spec:sub(pos)
+            break
+        end
+        parts[#parts + 1] = spec:sub(pos, i - 1)
+        pos = i + 1
+    end
+    local mods = { ctrl = false, alt = false, shift = false }
+    if #parts > 1 then
+        for i = 1, #parts - 1 do
+            local m = parts[i]:lower()
+            if m == "control" or m == "ctrl" then mods.ctrl = true
+            elseif m == "alt" or m == "meta" then mods.alt = true
+            elseif m == "shift" then mods.shift = true
+            else return nil end
+        end
+    end
+    local kn = parts[#parts]
+    if kn == "" then return nil end
+    local kc = REBEAM_KEY_NAMES[kn:lower()]
+    if not kc and #kn == 1 then kc = kn:byte(1) end
+    if not kc then return nil end
+    mods.keycode = kc
+    return mods
+end
+
+-- 读取方案 rebeam_key（config 优先）→ env 覆盖 → _G 冒烟钩子兜底
+local function resolve_rebeam_spec(env)
+    local spec = ""
+    pcall(function()
+        local sc = env.engine.schema.config
+        if sc and sc.get_string then
+            local sv = sc:get_string("llm_rerank/rebeam_key")
+            if type(sv) == "string" then spec = sv end
+        end
+    end)
+    local e = os.getenv("RIME_LLM_REBEAM")
+    if e and e ~= "" then
+        if e == "0" then spec = ""
+        elseif e == "1" then spec = "`"
+        else spec = e end
+    elseif trim_ws(spec) == "" and _G.llm_rebeam == true then
+        spec = "`"
+    end
+    return parse_rebeam_spec(spec)
+end
+
+local function key_mods(key)
+    local c, a, s = false, false, false
+    pcall(function() c = key:ctrl() and true or false end)
+    pcall(function() a = key:alt() and true or false end)
+    pcall(function() s = key:shift() and true or false end)
+    return c, a, s
+end
+
+_G.llm_rebeam_parse_spec = parse_rebeam_spec       -- 冒烟/排障入口
+_G.llm_rebeam_resolve_spec = resolve_rebeam_spec
+
 local function processor(key, env)
     if key:release() then return 2 end
     run_pending_confirm(env)   -- 新键进入前执行上一轮挂起的软确认
 
-    -- ═══ 反引号全量重算 + 67890 长度键（2026-12-13，源码版 llm_pkeys 同构）═══
+    -- ═══ 全量重算键 + 67890 长度键（源码版 llm_pkeys 同构）═══
     -- 本处理器在 processors 最前（安装器保证，speller 之前），两类键先于
     -- 其它组件受理；不受理时原样放行（标点/隔音等其它组件处理）。
     do
         local kc = key.keycode
-        if kc == 0x60 and not key:ctrl() and not key:alt() then
-            -- `` ` `` = beam8 全量重算并替换候选 1/2 句（2026-12-14 用户令
-            -- **默认关**，RIME_LLM_REBEAM=1 / _G.llm_rebeam=true 显式开启
-            -- ——价值分析：错误句条件命中率 ~10%（wiki），同键位成本的候选
-            -- 2 选择（21% 必成）与 67890 前缀提交期望收益更高）：组合态 ∧
-            -- 整句模式 ∧ 模型就绪才受理。同码 set_input 不重译
-            -- （Segmentation::Reset 保留 kGuess 段）→ 末段先打回 kVoid
-            -- 强制重翻译；filter 消费 _G.llm_rebeam_pending 跑 beam8。
-            if (_G.llm_rebeam == true)
-                    or os.getenv("RIME_LLM_REBEAM") == "1" then
+        local rspec = resolve_rebeam_spec(env)
+        if rspec and kc == rspec.keycode then
+            local c, a, s = key_mods(key)
+            if c == rspec.ctrl and a == rspec.alt and s == rspec.shift then
+                -- 全量重算（2026-12-13 用户令 ②；2026-12-14 改为方案配置
+                -- llm_rerank/rebeam_key，空 = 关闭）：beam10 全量重算并替换
+                -- 候选 1/2 句（纠错编辑边并入本次重算）；组合态 ∧ 整句模式
+                -- ∧ 模型就绪才受理。同码 set_input 不重译（Segmentation::
+                -- Reset 保留 kGuess 段）→ 末段先打回 kVoid 强制重翻译；
+                -- filter 消费 _G.llm_rebeam_pending 跑 beam10。
                 local ctx = env.engine.context
                 local composing = ctx and ctx:is_composing()
                 local ready = false
@@ -851,12 +952,14 @@ local function processor(key, env)
                         return 1   -- kAccepted
                     end
                 end
+                return 2   -- 命中重算键但条件不满足：原样放行
             end
-        else
-            local digit = ({ [0x36] = 6, [0x37] = 7, [0x38] = 8,
-                             [0x39] = 9, [0x30] = 10 })[kc]
-            if digit and not key:ctrl() and not key:alt()
-                    and os.getenv("RIME_LLM_PKEYS") ~= "0"
+        end
+        local digit = ({ [0x36] = 6, [0x37] = 7, [0x38] = 8,
+                         [0x39] = 9, [0x30] = 10 })[kc]
+        if digit then
+            local c, a = key_mods(key)
+            if not c and not a and os.getenv("RIME_LLM_PKEYS") ~= "0"
                     and pkeys_commit(env, digit) then
                 return 1   -- kAccepted
             end

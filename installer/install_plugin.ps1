@@ -371,12 +371,15 @@ $PARAM_DEFAULTS = [ordered]@{
   # 两键保留在读取/写回面（旧方案兼容），落盘恒 false。
   ngram_group = $false
   prefix_confirm = $false
+  # 2026-12-15 同步源码 12.15-1：全量重算键（单键字符或 Rime 键名；
+  # 空/缺键 = 不开启全量重算；纠错已并入全量重算，旧 correction 键退场）。
+  rebeam_key = ''
 }
 $PARAM_INT_KEYS  = @("cpu_cores","sent_beam")
 $PARAM_DBL_KEYS  = @()
 $PARAM_BOOL_KEYS = @("sentence_mode","xingma","debug_fusion","ngram_group","prefix_confirm")
-# 字符串型参数（不做数值解析，原样写回；空串合法 = 总是匹配）
-$PARAM_STR_KEYS  = @("code_pattern")
+# 字符串型参数（不做数值解析，原样写回；空串合法）
+$PARAM_STR_KEYS  = @("code_pattern","rebeam_key")
 
 function Format-F2([double]$x) {
   [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, "{0:F2}", $x)
@@ -437,6 +440,9 @@ function Update-LlmSection([string]$schemaPath, [hashtable]$p, [string]$modelPat
     "  prefix_confirm: false",
     "  debug_fusion: $(if ($p.debug_fusion) { 'true' } else { 'false' })"
   )
+  $rk = [string]$p.rebeam_key
+  if ($rk) { $sec += "  rebeam_key: " + (Convert-ToYamlScalar $rk) }
+  else { $sec += '  # rebeam_key: <单键字符或 Rime 键名（如 grave / F9）；留空=关闭全量重算>' }
   if ($modelPath) { $sec += "  model_path: " + (Convert-ToYamlPath $modelPath) }
   else { $sec += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
   $out = @()
@@ -498,6 +504,9 @@ function Get-LlmCfgLines([string]$modelPath, $prior, [bool]$enabled = $true) {
     "  prefix_confirm: false",
     "  debug_fusion: $(if ($d.debug_fusion) { 'true' } else { 'false' })"
   )
+  $rk = [string]$d.rebeam_key
+  if ($rk) { $l += "  rebeam_key: " + (Convert-ToYamlScalar $rk) }
+  else { $l += '  # rebeam_key: <单键字符或 Rime 键名（如 grave / F9）；留空=关闭全量重算>' }
   if ($modelPath) { $l += "  model_path: " + (Convert-ToYamlPath $modelPath) }
   else { $l += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
   return $l
@@ -1213,13 +1222,14 @@ function Run-InstallerGui {
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
   $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n整句模式开启时本项固定为 .{2,}（输入框锁定）。"
-  $tipMaxCand = "整句档参数（2026-12-13）：`n· 组句束宽 sent_beam（4-8，默认 4）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本。2026-12-13 用户令默认 6→4；束宽不足时组句完成后可按 `` ` ``（1 左边键）做一次 beam8 全量重算。`n字词模式无配置项：CE 固定 32 行/步、CE1-3 三步（CE1 免费），该项已退出配置面。"
-  $tipCores = "推理用的 CPU 线程数（默认 4）。不要超过本机物理核；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
+  $tipMaxCand = "整句档参数（2026-12-15）：`n· 组句束宽 sent_beam（4-8，默认 4）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本。束宽不足时可按『全量重算键』（方案 rebeam_key）做一次 beam10 全量重算（候选 1/2 句整体替换）。`n字词模式无配置项：CE 固定 32 行/步、CE1-3 三步（CE1 免费），该项已退出配置面。"
+  $tipRebeam = "全量重算键（方案 llm_rerank/rebeam_key）：单个字符（如 ; 或反引号）或 Rime 键名（如 grave / F9，支持 Control+grave）。`n组合态按该键 → beam10 全量重算并替换候选 1/2 句（纠错编辑边并入本次重算）。`n留空 = 不开启全量重算（默认）。避免用字母/数字键（会抢占正常输入）。"
+  $tipCores = "推理用的 CPU 线程数（默认 4）。范围 1~本机逻辑核（超出自动钳到逻辑核；建议不超过物理核）；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
   $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 生产字词口径：20 个 3-token 候选 × CE2+CE3 两步，预填充不计、ctx 固定 0——上文长度不影响每行边际与步地板）`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
   $tipTcs = "整句模式 sentence_mode（默认关闭）。`n开启后：只有覆盖整个活动段（音节数与编码一致）的候选进`nLLM 评分窗——全拼/简拼整句的满覆盖候选优先，部分编码对应的`n候选保持引擎序排后；两码一字方案（双拼/五笔/郑码）下与旧`n「词长==⌊码长/2⌋」效果一致。`n开启后编码匹配固定为 .{2,}（2 码起参与重排，输入框锁定）。`n取代 two_code_sentence 两码整句（2026-11-22）。"
   $tipNgram = "N-gram 组句候选 ngram_group（默认关闭；只在整句模式开启、方案输出简体时生效）。`n用万象 LTS 语言模型 + 词库生成整句候选（top-20），候选窗只显示首选 1 条。`n**本开关同时包含「前缀自动确认」**（2026-11-24 合并：确认信号只有组句前导词一条来源）：`n组句前导词概率 ≥0.95、且该词就是窗口融合序第 1 名（span/文本一致；确认后剩余 ≥2 音节，`n单字前导词例外 ≥1）时，下一次按键/刷新自动把它选入组合区（截段重译剩余码，不上屏）；`n误确认按退格即可回退。无上文时按词频序判同一条规则。`n需要资产：用户文件夹\llm_ngram\wanxiang-lts-zh-hans.gram（约 391 MB）`n+ llm_ngram\dicts\（六个词库）；缺失时自动关闭（60 秒后重试），不影响其它功能。"
-  $tipMode = "模式（三互斥单选；2026-12-03 定案，2026-12-08 摊平为三档）：`n· 字词：只对单个词做 LLM CE 重排（默认）。`n· 音码整句：全拼/带调全拼/方言等音码方案。LLM beam 直接出句——候选 1 = 首选满句，`n  候选 2 = 不全自信时的最长自信前缀（可跨多个 token/词；选中只上屏前缀、`n  余码继续组合）；**全自信时只显示候选 1**（避免两条满句撑宽候选框）。`n  短码存在满覆盖词时不置顶、不出前缀，与满覆盖词同台比较融合分。`n  方案词典做繁→简归一化，套异形词改写表（方言繁体词典同样适用）。`n· 形码整句：五笔/虎码等码由字形派生的方案——形码无繁简归一化、`n  无异形词问题（繁简字形编码不同，如 开 fl / 開 af）。`n整句两档均锁定编码匹配 .{2,}，不使用 ngram / 句子 CE / 前缀自动确认，也无需万象资产。`nngram 两档（旧模式 2/3）已退役：旧方案里的 ngram_group / prefix_confirm`n键读取端忽略，保存时改写 false。"
-  $tipDebug = "诊断日志：开启后每次重排都往用户文件夹的 llm_rerank\<方案> 子目录写`nrime_llm_debug.txt（逐候选 CE / 词频 / 词长与名次变化；语料/账本/词码对同目录，按方案隔离）。排障用，平时关闭。`n实时调试窗口：插件版随『复制文件』装到 Rime 用户文件夹`nllm_rerank\viewer\open_debug_window.bat；源码版走托盘「LLM 设置+调试」。"
+  $tipMode = "模式（三互斥单选；2026-12-03 定案，2026-12-08 摊平为三档）：`n· 字词：只对单个词做 LLM CE 重排（默认）。`n· 音码整句：全拼/带调全拼/方言等音码方案。LLM beam 直接出句——候选 1 = 首选满句，`n  候选 2 = 第二句（自身概率 ≥1% 才显示；2sn 槽位，不回退自信前缀）；`n  6–10 字提交可按数字键 6–0 直接上屏首句前 N 字。`n  短码存在满覆盖词时不置顶，与满覆盖词同台比较融合分。`n  方案词典做繁→简归一化，套异形词改写表（方言繁体词典同样适用）。`n· 形码整句：五笔/虎码等码由字形派生的方案——形码无繁简归一化、`n  无异形词问题（繁简字形编码不同，如 开 fl / 開 af）。`n整句两档均锁定编码匹配 .{2,}，不使用 ngram / 句子 CE / 前缀自动确认，也无需万象资产。`nngram 两档（旧模式 2/3）已退役：旧方案里的 ngram_group / prefix_confirm`n键读取端忽略，保存时改写 false。"
+  $tipDebug = "诊断日志：开启后每次重排都往用户文件夹的 llm_rerank\<方案> 子目录写`nrime_llm_debug.txt（逐候选 CE / 词频 / 名次变化；语料/账本/词码对同目录，按方案隔离）。排障用，平时关闭。`n实时调试窗口：插件版随『复制文件』装到 Rime 用户文件夹`nllm_rerank\viewer\open_debug_window.bat；源码版走托盘「LLM 设置+调试」。"
   $tipSave = "把上面的参数写进选中方案的 llm_rerank 配置节（键名与 yaml 里相同），`n随后自动重新部署生效。`n方案还没接入（缺配置节 / 缺组件行 / 残留另一版组件行）时，`n本按钮会先剥净再补齐组件行 + 写入配置节（原「接入 LLM」已并入这里）。"
   $tipScheme = "配置就写在选中的方案文件里。下拉列出**用户文件夹** %APPDATA%\Rime 与`n**程序文件夹** <小狼毫目录>\data（预装方案，带「（程序）」后缀）两处的 *.schema.yaml；`n**打开下拉即重扫两处**（外部新增/删除方案后无需手动刷新），界面无改动时还会重读当前文件。`n预装方案在写入前会自动复制到用户文件夹（Rime 解析顺序：用户文件夹优先）。"
   $tipStrip = "剥离：把选中方案里的 LLM 组件行与 llm_rerank 配置节整个删掉`n（方案回到『未接入』状态），并自动重新部署。`n日常只想改参数请用『保存并生效』。"
@@ -1385,6 +1395,12 @@ function Run-InstallerGui {
   $txtCodePat = Add-Ctl "TextBox" "" $g2 92 21 240 22
   $script:tip.SetToolTip($txtCodePat, $tipCodePat)
   Add-Help $g2 $tipCodePat (Help-X $g2) 23 | Out-Null
+  # 2026-12-15 同步源码 12.15-1：全量重算键（单键字符或 Rime 键名；
+  # 空 = 不开启全量重算）。与源码版同组同义；行内并排避免页面超高。
+  [void](Add-Ctl "Label" "全量重算键:" $g2 356 24 92 20)
+  $txtRebeam = Add-Ctl "TextBox" "" $g2 452 21 130 22
+  $script:tip.SetToolTip($txtRebeam, $tipRebeam)
+  Add-Help $g2 $tipRebeam 586 23 | Out-Null
   # 模式（2026-12-03 定案 2 档 → 2026-12-08 用户令摊平为 3 档互斥单选）：
   # 字词 / 音码整句 / 形码整句——原「形码」复选框升为第三档，与字词同级。
   # ngram 两档已退役：旧方案残留的 ngram_group / prefix_confirm 键读取端忽略
@@ -1518,6 +1534,7 @@ function Run-InstallerGui {
   $paramEdits = @{
     code_pattern = $txtCodePat
     cpu_cores = $txtCores
+    rebeam_key = $txtRebeam
   }
   foreach ($k in $PARAM_STR_KEYS) { $paramEdits[$k].Text = [string]$PARAM_DEFAULTS[$k] }
   # sent_beam 走参数行双值槽（$txtMaxCand），不在 $paramEdits 里 → 跳过
@@ -1943,8 +1960,18 @@ function Run-InstallerGui {
       if (-not $paramEdits.ContainsKey($k)) { continue }   # sent_beam 走槽
       $n = 0
       if (-not [int]::TryParse($paramEdits[$k].Text.Trim(), [ref]$n)) {
-        $lblParamStatus.Text = "『$k』不是有效整数：$($paramEdits[$k].Text)"
-        return
+        if ($k -eq "cpu_cores") { $n = 0 }
+        else {
+          $lblParamStatus.Text = "『$k』不是有效整数：$($paramEdits[$k].Text)"
+          return
+        }
+      }
+      # 2026-12-15 同步源码 12.15-1：CPU 线程数钳 [1, 本机逻辑核]（空/0→4）
+      if ($k -eq "cpu_cores") {
+        if ($n -lt 1) { $n = 4 }
+        $maxc = [Environment]::ProcessorCount
+        if ($maxc -gt 0 -and $n -gt $maxc) { $n = $maxc }
+        $paramEdits[$k].Text = [string]$n
       }
       $p[$k] = $n
     }

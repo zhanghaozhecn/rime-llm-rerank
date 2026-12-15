@@ -116,7 +116,7 @@ check("1.4 B 摘要行（beam 出句时）", R1.B and #R1.B == 1)
 if R1.C and R1.C[1] then
   local f = {}
   for p in (R1.C[1] .. "|"):gmatch("([^|]*)|") do f[#f + 1] = p end
-  check("1.5 C 行字段数 = 26（协议 v10）", #f == 26, #f)
+  check("1.5 C 行字段数 = 29（协议 v11）", #f == 29, #f)
   check("1.6 未计算项为空串（s1/ce/eff/uni/fused/fb/u1）",
         f[4] == "" and f[5] == "" and f[6] == "" and f[7] == ""
         and f[8] == "" and f[16] == "" and f[17] == "",
@@ -139,6 +139,24 @@ check("2.2 候选序首位 = beam 句（置顶形态透传）",
       OUT[1] and OUT[1].text == "今天天气", OUT[1] and OUT[1].text)
 check("2.3 B 行首选句 = beam 句",
       R2.B and R2.B[1] and R2.B[1]:find("今天天气", 1, true) ~= nil)
+
+-- 用例 2b（协议 v11）：直通 C 行排序键 span/comp/cov + B 行尾第二句
+if R2.C then
+  local found_span = false
+  for _, ln in ipairs(R2.C) do
+    local ff = {}
+    for p in (ln .. "|"):gmatch("([^|]*)|") do ff[#ff + 1] = p end
+    if #ff == 29 and ff[27] ~= "" and ff[28] ~= "" and ff[29] ~= "" then
+      found_span = true
+      break
+    end
+  end
+  check("2.4 C 行 span/comp/cov 字段（f26-28）已填", found_span)
+end
+if R2.B and R2.B[1] then
+  local n = select(2, R2.B[1]:gsub("|", "")) + 1
+  check("2.5 B 行字段数 = 16（v11 含 s2 三字段）", n == 16, n)
+end
 
 -- 用例 3：C 行上限 20
 local many = {}

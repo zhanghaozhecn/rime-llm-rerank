@@ -156,6 +156,31 @@ local function check(name, cond, detail)
   end
 end
 
+-- ②b rebeam_key 配置解析（2026-12-15 同步源码 12.15-1）
+local function mkcfg(s)
+  return { engine = { schema = { config = {
+    get_string = function(_, k)
+      if k == "llm_rerank/rebeam_key" then return s end
+      return nil
+    end,
+  } } } }
+end
+local rs = _G.llm_rebeam_resolve_spec
+check("K1 配置键解析器已导出", type(rs) == "function")
+check("K1b config rebeam_key=';' → keycode 0x3b",
+      rs and rs(mkcfg(";")) and rs(mkcfg(";")).keycode == 0x3b)
+check("K2 空串 = 关闭", rs and rs(mkcfg("")) == nil)
+check("K3 缺键 = 关闭", rs and rs(mkcfg(nil)) == nil)
+local kg = rs and rs(mkcfg("grave"))
+check("K4 键名 grave = 0x60", kg and kg.keycode == 0x60
+      and kg.ctrl == false and kg.alt == false)
+local kc = rs and rs(mkcfg("Control+grave"))
+check("K5 Control+grave = ctrl + 0x60",
+      kc and kc.keycode == 0x60 and kc.ctrl == true)
+local kf = rs and rs(mkcfg("F9"))
+check("K6 F9 = 0xffc6", kf and kf.keycode == 0xffc6)
+check("K7 未知键名 = 关闭", rs and rs(mkcfg("no_such_key")) == nil)
+
 -- 长句码（与源码版 12.13-7 重算键验证同款）：首选句应 ≥10 字
 local CODE = "zhishixianggeipeibanhenjiudexidongxi"
 OUT = {}

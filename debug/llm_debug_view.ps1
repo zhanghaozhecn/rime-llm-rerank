@@ -36,15 +36,22 @@
                                                        T1 字-音节偏置上线后命中不再恒 0）
                                                        v10（2026-12-09）尾追三字段
                                                        （整句直通）：whit=满覆盖层 beam
-                                                       命中、wrank=rank_words 名次（1 基）、
-                                                       wtier=单字前缀简拼层
-   B|HH:MM:SS|code|top|pfull|conf|prefix|prefix_end|uf_on|uf_tick|uf_hits|uf_bonus|rank_n
-                                                       整句 beam 摘要（v9/v10）：top=
+                                                       命中（诊断，已不参与排序）、
+                                                       wrank=rank_words 名次（1 基，诊断）、
+                                                       wtier=单字前缀简拼层（排序）
+                                                       v11（2026-12-15 同步源码 12.15-1）
+                                                       尾追四字段：span=候选覆盖码长、
+                                                       comp=1 联想/补全、cov=1 有 CE
+                                                       证据（直通排序键）；qterm=A5
+                                                       惩罚项（字词模式进总分，f29）
+   B|HH:MM:SS|code|top|pfull|conf|prefix|prefix_end|uf_on|uf_tick|uf_hits|uf_bonus|rank_n|s2_text|s2_p|s2_shown
+                                                       整句 beam 摘要（v9/v10/v11）：top=
                                                        首选句、pfull=整句置信、conf=1
                                                        全自信、prefix=自信前缀；v10
                                                        尾五字段 = beam 用户词频先验
                                                        开关/tick/命中词数/bonus 合计/
-                                                       rank_words 大小
+                                                       rank_words 大小；v11 尾三字段 =
+                                                       第二句文本/概率/是否实际进菜单
    U|HH:MM:SS|code|i|word|slice|eff|bonus            用户词频命中（v10）：首选路径上
                                                        吃到 bonus 的 token，每词一行
    S|HH:MM:SS|reason|input|src                        跳过原因：pattern/ctx_empty/
@@ -424,12 +431,19 @@ function Pad-L([string]$s, [int]$w) {
 
 # 词列文本：token 边界段显（v7 seg，如 cm/ak；单 token 词服务端原样发）
 # 优先，空（旧发送端/尾窗）回退原词。参数 = 行哈希表 + 本窗 inv。
-# v10（2026-12-09）证据标签（与源码版 WeaselLLMDebug 同口径）：
-#   P1 = beam 候选 1（首选句置顶槽）、B<n> = 满覆盖层 beam 命中名次、
+# v10/v11 证据标签（与源码版 WeaselLLMDebug 同口径）：
+#   P1 = beam 候选 1（首选句置顶槽）、
+#   L<s>[c] = 直通排序层：span=s 码长、c=联想/补全（v11 排序键）、
+#   B<n> = beam rank_words 命中名次（仅诊断，已不参与排序）、
 #   T1 = 单字前缀简拼/纠错层、◇ = OOV 注入词（紧跟词面）
 function Get-WordText($r, $inv) {
   $pre = ''
   if ($inv -and $inv.beamTop -and $r.word -eq $inv.beamTop) { $pre += 'P1 ' }
+  if ($r.span) {
+    $pre += ('L' + $r.span)
+    if ($r.comp -eq '1') { $pre += 'c' }
+    $pre += ' '
+  }
   if ($r.whit -eq '1' -and $r.wrank -and $r.wrank -ne '0') {
     $pre += ('B' + $r.wrank + ' ')
   }
@@ -530,7 +544,10 @@ function Get-U1Proc($r, $wL, $wU) {
 function Get-FusedProc($r, $wL) {
   $fu = Get-Num $r.fused
   if ($null -eq $fu) { return '—' }
-  return Pad-L (Format-F1 $fu) $wL
+  $s = Pad-L (Format-F1 $fu) $wL
+  $q = Get-Num $r.qterm
+  if ($null -ne $q -and $q -ne 0.0) { $s += (' (A5 ' + (Format-F1 $q) + ')') }
+  return $s
 }
 
 # ── 合并流（2026-11-17：历史+事件两块合一）─────────────────────────────────
@@ -659,7 +676,12 @@ function Handle-Line {
                        # v10（2026-12-09）: 满覆盖层 beam 命中/名次/单字层
                        whit = $(if ($f.Count -gt 23) { $f[23] } else { '' })
                        wrank = $(if ($f.Count -gt 24) { $f[24] } else { '' })
-                       wtier = $(if ($f.Count -gt 25) { $f[25] } else { '' }) })
+                       wtier = $(if ($f.Count -gt 25) { $f[25] } else { '' })
+                       # v11（2026-12-15）: 直通排序键 span/comp/cov + A5 惩罚
+                       span = $(if ($f.Count -gt 26) { $f[26] } else { '' })
+                       comp = $(if ($f.Count -gt 27) { $f[27] } else { '' })
+                       cov = $(if ($f.Count -gt 28) { $f[28] } else { '' })
+                       qterm = $(if ($f.Count -gt 29) { $f[29] } else { '' }) })
       if (-not $script:paused -and $script:viewIdx -eq ($script:invList.Count - 1)) {
         Update-Current
       }
@@ -696,6 +718,12 @@ function Handle-Line {
         }
       }
       if ($f[6]) { $msg += ' · 前缀 {0}@{1}' -f $f[6], $f[7] }
+      # 协议 v11（2026-12-15）：候选2 = 第二句（s2_text/s2_p/s2_shown）
+      if ($f.Count -gt 15 -and $f[13]) {
+        $p2s = $(if ($f[14]) { ' p2=' + $f[14] } else { '' })
+        $sh = $(if ($f[15] -eq '1') { ' 显示' } else { ' 未显示' })
+        $msg += (' · 候选2 第二句：{0}{1}{2}' -f $f[13], $p2s, $sh)
+      }
       Add-Stream 'evt' $msg 0
       if (-not $script:paused -and $script:viewIdx -eq ($script:invList.Count - 1)) {
         Update-Current
