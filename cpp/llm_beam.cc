@@ -4,6 +4,7 @@
 // llm_beam.cc 同构（2026-12-04 同步：单 context 分区 / Step B 前缀交接 /
 // OOV 词边界 emit / 词典读音表 ApplyLex / walk 记忆化 / seq 池耗尽降级）。
 #include "llm_beam.h"
+#include "llm_ctx_common.h"
 
 #include "llm_pinyin_table.h"
 
@@ -89,7 +90,7 @@ static int kMaxSeqs_rt() {
 // worker 行 1..、整句基座 19——全部维持现值不动），beam 分区 [64..255]：
 // prefix seq = kSeqBase，假设行 AllocSeq 从 kSeqBase+1 起。容量 192 ≥
 // PruneSeqs 预算 96 + 本键新分配余量。
-constexpr int kSeqBase = 64;
+constexpr int kSeqBase = llm_ctx::kBeamSeqBase;
 
 struct TrieNode {
   std::unordered_map<std::string, int> child;

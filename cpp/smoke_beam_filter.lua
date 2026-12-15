@@ -303,7 +303,7 @@ check("D1 beam 失败不崩且输出非空", #OUT >= 1, #OUT)
 run({ mkc("今天", 0, 7), mkc("天气", 7, 13) }, "jintiantianqi", 13, "", true)
 check("F1 残留 ngram_group 被忽略，beam 仍出候选 1",
       OUT[1] and OUT[1].text == "今天天气", OUT[1] and OUT[1].text)
-check("F2 _G.llm_ngram_group 恒 false", _G.llm_ngram_group == false,
+check("F2 旧开关 _G.llm_ngram_group 已移除", _G.llm_ngram_group == nil,
       tostring(_G.llm_ngram_group))
 
 -- G：直通回退开关（2026-12-06）：_G.llm_sent_fusion=true（或 env

@@ -1,5 +1,20 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-15 上文管理简化 + 恢复已确认段作临时上下文（已推送）**——
+> - 删除恒假旧管线（ngram 组句 / 前缀软确认 / 句子 CE / native_sent /
+>   prefix_dyn）与旧统一回退（`RIME_LLM_CTX_UNIFIED/CAP/ANCHOR`、`min_tokens`）；
+>   统一规则只保留「≤1 字 →「。」锚，否则裸用」。
+> - 已确认段（kSelected/kConfirmed）作临时上下文：字词 CE 通过 prefix 参数、
+>   beam 通过上下文拼接（与源码同源）；异步指纹含前缀（`\x1c`）。
+> - processor/filter 每键上下文快照缓存（消除 prepare/score 读取竞态）；
+>   `get_ctx_used` 进程全局移除（改用 beam / score / snap 的 `ctx_used`）；
+>   异步预解码改单例工作线程 + 最新请求槽；共享纯逻辑头 `cpp/llm_ctx_common.h`
+>   （CMake 在本机校验与源码仓 SHA1 一致）。
+> - 删除退役冒烟（smoke_ngram_group / smoke_prefix_* / dyn_cases）；
+>   `smoke_beam_filter` 28/28、`smoke_sent_rank` 8/8、`smoke_async` ALL PASS、
+>   `smoke_pkeys` 30/30、`smoke_ce_bias` / `smoke_sentence_mode` / `smoke_lua_filter`
+>   OK；`rime_llm.dll` = `890d0ba0`（6,107,648 B）。
+>
 > **2026-12-15 整句模式不限输入编码 + 控制台布局调整（已推送）**——
 > - 整句模式（音码/形码整句）**不再限制输入编码长度**：原锁定
 >   `code_pattern='.{2,}'` 取消，整句模式忽略该键（1 码起也参与 LLM beam

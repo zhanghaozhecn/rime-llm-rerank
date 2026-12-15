@@ -371,49 +371,4 @@ assert(not sd8b or sd8b == 0, "关新语义后 4 码不应叠偏置: " .. tostri
 _G.llm_exact_tier = nil
 print("[smoke] 双拼 4 码剥离 + A/B 回退 OK")
 
--- ⑨ 自动前缀确认：音节不完整的单字不参与 1 字档首选（2026-11-26 定案②）
---    直测 _G.llm_prefix_gate（与 filter 同一份实现）：
---    1 字档融合序 = [生(前缀), 神(整读)]，lead = 神 → 必须确认 神；
---    去掉 tier（旧行为）→ pick = 生 ≠ lead → 不确认。
-do
-    local gen = { { text = "神马呢", lead = "神", lead_end = 4, score = 1.0 } }
-    local function cc(t)
-        return { text = t, comment = "", type = "table", start = 0, _end = 4 }
-    end
-    local sheng, shen = cc("生"), cc("神")
-    local ordered = { sheng, shen }          -- 融合序：生 在前
-    local b1 = ordered[1]
-    -- code 要长于 lead（gate 要求 lead 是严格前缀）：shenma / lead=神(0..4)
-    local win_new = { ordered = ordered, code = "shenma", seg_start = 0,
-                      tier = { ["生"] = 1 }, gshow = nil }
-    local win_old = { ordered = ordered, code = "shenma", seg_start = 0,
-                      gshow = nil }
-    local got = _G.llm_prefix_gate(gen, b1, 0, 6, nil, nil, nil, win_new)
-    assert(got == "神", "1 字档应跳过前缀简拼字并确认 神: " .. tostring(got))
-    local got_old = _G.llm_prefix_gate(gen, b1, 0, 6, nil, nil, nil, win_old)
-    assert(got_old == nil, "无 tier 时旧行为：pick=生≠lead 不确认")
-    print("[smoke] 1 字档跳过不完整音节字 OK")
-end
-
--- ⑩ 同 span 取首选（2026-11-26 定案③）：同字数档会被「同长度、不同切分」的
---    候选占位（明察 span 0..7 vs lead 明朝 0..8），旧规则判失败；按 span 取
---    → 明朝 是它自己那一格的首选 → 确认。A/B 回旧口径 → 不确认。
-do
-    local gen = { { text = "明朝政治热", lead = "明朝", lead_end = 8,
-                    score = 1.0 } }
-    local function cc(t, e)
-        return { text = t, comment = "", type = "table", start = 0, _end = e }
-    end
-    local ordered = { cc("明察", 7), cc("明朝", 8) }   -- 融合序：明察 在前
-    local code = "mingchaozhengzhire"
-    local win = { ordered = ordered, code = code, seg_start = 0, gshow = nil }
-    assert(_G.llm_prefix_gate(gen, ordered[1], 0, #code, nil, nil, nil, win)
-        == "明朝", "同 span 取首选应确认 明朝")
-    _G.llm_gate_span = false
-    assert(_G.llm_prefix_gate(gen, ordered[1], 0, #code, nil, nil, nil, win)
-        == nil, "回同字数档时 明察 占位 → 不确认")
-    _G.llm_gate_span = nil
-    print("[smoke] 同 span 取首选 OK")
-end
-
 print("[smoke] SMOKE-CE-BIAS OK")

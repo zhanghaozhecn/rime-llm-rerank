@@ -69,7 +69,7 @@ end
 -- 不一致会导致 prep 永远不命中 → 每次 score 完整解码 (~50ms)。
 -- 中文无空白两者相同; 含英文/空格 (如 "Hello world 你好") 时保证一致。
 local function trigger_prepare(env)
-    local cur_ctx = (_G.llm_context_get() or ""):gsub('%s+', '')
+    local cur_ctx = (_G.llm_context_get(env) or ""):gsub('%s+', '')
     -- 组合区已确认前缀（2026-11-23）：与 filter 的 ctx 口径一致，prep 才能
     -- 命中；prefix 变化也视为 ctx 变化（去重键含 prefix）
     local cur_pf = ""
@@ -673,61 +673,56 @@ local function find_overlap(prev, curr)
     return 0
 end
 
--- 组合区已确认段文本（2026-11-23，§11.8 协同）：前缀软确认后，这些词是
--- 确定的 token，LLM 的 ctx 必须包含它们（CE(整句) = CE(P|C) + CE(R|C+P)）。
--- 取 composition 里 status ≥ kSelected 的段的选中候选文本按顺序拼接。
+-- 每键上下文缓存键（input + 账本 tick + reset 代次 + 历史长度 + 键序）
+local function ctx_cache_key(env)
+    local inp = ""
+    if env and env.engine and env.engine.context then
+        inp = env.engine.context.input or ""
+    end
+    return inp .. "\x1f" .. tostring(_G.user_freq_tick or 0)
+        .. "\x1f" .. tostring(_G.llm_reset_gen or 0)
+        .. "\x1f" .. tostring(#history)
+        .. "\x1f" .. tostring(_G.llm_key_seq or 0)
+end
+
+-- 组合区已确认段文本（status ≥ kSelected）按顺序拼接（2026-11-23，§11.8 协同）：
+-- 已确认段是确定 token，作为临时上文拼在应用上文后（与源码版一致）。
 -- Composition 的 lua 绑定没有 to_table，走 toSegmentation():to_table()（深拷贝段列表）。
 local function confirmed_prefix_text(env)
+    local key = ctx_cache_key(env)
+    local c = _G.llm_ctx_cache
+    if c and c.key == key and c.prefix ~= nil then return c.prefix end
     local ctx = env and env.engine and env.engine.context
     local comp = ctx and ctx.composition
-    if not comp then return "" end
-    local ok, segs = pcall(function()
-        return comp:toSegmentation():to_table()
-    end)
-    if not ok or type(segs) ~= "table" then return "" end
-    local parts = {}
-    for _, seg in ipairs(segs) do
-        local st = seg.status
-        if st == "kSelected" or st == "kConfirmed" then
-            local ok2, cand = pcall(function()
-                return seg:get_selected_candidate()
-            end)
-            if ok2 and cand and cand.text and cand.text ~= "" then
-                parts[#parts + 1] = cand.text
+    local out = ""
+    if comp then
+        local ok, segs = pcall(function()
+            return comp:toSegmentation():to_table()
+        end)
+        if ok and type(segs) == "table" then
+            local parts = {}
+            for _, seg in ipairs(segs) do
+                local st = seg.status
+                if st == "kSelected" or st == "kConfirmed" then
+                    local ok2, cand = pcall(function()
+                        return seg:get_selected_candidate()
+                    end)
+                    if ok2 and cand and cand.text and cand.text ~= "" then
+                        parts[#parts + 1] = cand.text
+                    end
+                end
             end
+            out = table.concat(parts)
         end
     end
-    return table.concat(parts)
+    if c and c.key == key then
+        c.prefix = out
+    else
+        _G.llm_ctx_cache = { key = key, prefix = out }
+    end
+    return out
 end
 _G.llm_confirmed_prefix = confirmed_prefix_text
-
--- 前缀软确认执行（2026-11-23 实验，配合 llm_filter.lua 的 PREFIX_CONFIRM）：
--- 上一轮 filter 挂起的 {input, text, endp}，在本键进入 input 之前执行
--- ctx:select(idx) → Segment::Close 截段（partial tag）→ Forward + Compose
--- 只重译剩余码（组合区内预确认，不上屏）。只认输入前缀未变；执行/丢弃后
--- 清挂起（一次性）。menu 下标 = filter 后的候选序（ctx:select 作用同一 menu）。
-local function run_pending_confirm(env)
-    local pc = _G.llm_pending_confirm
-    if not pc then return end
-    _G.llm_pending_confirm = nil
-    local ctx = env.engine.context
-    local inp = ctx.input or ""
-    if inp == "" or inp:sub(1, #pc.input) ~= pc.input then return end
-    local comp = ctx.composition
-    local seg = comp and comp:back()
-    local menu = seg and seg.menu
-    if not menu then return end
-    local okn, n = pcall(function() return menu:prepare(16) end)
-    if not okn or type(n) ~= "number" or n <= 0 then return end
-    for i = 0, n - 1 do
-        local c = menu:get_candidate_at(i)
-        if c and c.text == pc.text then
-            pcall(function() ctx:select(i) end)
-            break
-        end
-    end
-end
-_G.llm_run_pending_confirm = run_pending_confirm   -- 冒烟/排障入口
 
 -- ═══ 67890 长度键（2026-12-13，源码版 llm_pkeys.cc 同构）═══
 -- 快照由 llm_filter.lua 整句 beam 落地时写入 _G.llm_pkeys_snap（首选句 +
@@ -911,7 +906,9 @@ _G.llm_rebeam_resolve_spec = resolve_rebeam_spec
 
 local function processor(key, env)
     if key:release() then return 2 end
-    run_pending_confirm(env)   -- 新键进入前执行上一轮挂起的软确认
+    -- 每键代次：上下文快照缓存键（processor 与 filter 同键复用同一份
+    -- 快照，消除 prepare/score 读取竞态）
+    _G.llm_key_seq = (_G.llm_key_seq or 0) + 1
 
     -- ═══ 全量重算键 + 67890 长度键（源码版 llm_pkeys 同构）═══
     -- 本处理器在 processors 最前（安装器保证，speller 之前），两类键先于
@@ -1427,19 +1424,31 @@ local function processor(key, env)
     return 2
 end
 
-local function get_context()
-    -- 三层上文（2026-09-10 全功能）：COM（Word/WPS 文字文档模型）→
-    -- UIA TextPattern（通用现代应用）→ 上屏历史（兜底）。前两层由 DLL
-    -- llm_context() 完成（前台门控 + 快照新鲜度 + 来源进程校验都在 C++，
-    -- 按键路径零阻塞）；失败回落历史。旁路无常关配置（2026-09-29 定案删
-    -- com_context 配置项；排障改文件头 com_ctx_enabled 重部署）
+local function get_context(env)
+    -- 三层上文：COM（Word/WPS 文字文档模型）→ UIA TextPattern（通用现代
+    -- 应用）→ 上屏历史（兜底）。前两层由 DLL llm_context() 完成（前台门控
+    -- + 快照新鲜度 + 来源进程校验都在 C++，按键路径零阻塞）；失败回落历史。
+    -- 每键缓存（ctx_cache_key）：processor 的 prepare 与 filter 的 score
+    -- 同键复用同一份快照，杜绝两次读取之间快照更新导致不同源。
+    local key = ctx_cache_key(env)
+    local c = _G.llm_ctx_cache
+    if c and c.key == key and c.text ~= nil then
+        return c.text, c.src
+    end
+    local text, src = nil, "rime"
     if com_ctx_enabled and llm_prep and llm_prep.llm_context then
-        local ok, t, src = pcall(llm_prep.llm_context)
+        local ok, t, s = pcall(llm_prep.llm_context)
         if ok and type(t) == "string" and #t > 0 then
-            return t, src
+            text, src = t, s
         end
     end
-    return table.concat(history, ""), "rime"
+    if not text then text = table.concat(history, "") end
+    if c and c.key == key then
+        c.text, c.src = text, src
+    else
+        _G.llm_ctx_cache = { key = key, text = text, src = src }
+    end
+    return text, src
 end
 
 _G.llm_context_get = get_context

@@ -3,6 +3,16 @@ project(rime_llm LANGUAGES C CXX)
 
 set(LLAMA_ROOT "D:/llama.cpp-mirror" CACHE PATH "llama.cpp mirror root")
 
+# llm_ctx_common.h 与源码仓副本逐字节一致（相邻源码仓存在时校验）
+set(_ctx_common_src "${CMAKE_CURRENT_SOURCE_DIR}/../../rime-llm-ime/librime/src/rime/gear/llm_ctx_common.h")
+if(EXISTS "${_ctx_common_src}")
+    file(SHA1 "${_ctx_common_src}" _ctx_sha_src)
+    file(SHA1 "${CMAKE_CURRENT_SOURCE_DIR}/llm_ctx_common.h" _ctx_sha_pk)
+    if(NOT _ctx_sha_src STREQUAL _ctx_sha_pk)
+        message(FATAL_ERROR "llm_ctx_common.h differs from source repo copy")
+    endif()
+endif()
+
 # Lua 5.4 source (embedded, in lua/ subdirectory)
 file(GLOB LUA_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/lua/l*.c")
 list(FILTER LUA_SRCS EXCLUDE REGEX "lua\\.c$")
