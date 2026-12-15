@@ -1,6 +1,6 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
-> **2026-12-15 同步源码 v2026.12.15-1（rebeam_key 配置键 + 调试协议 v11 + comment/文案对齐；本地未提交）**：
+> **2026-12-15 同步源码 v2026.12.15-1（rebeam_key 配置键 + 调试协议 v11 + comment/文案对齐；提交 `a02dfe8` 已推送）**：
 > - **全量重算键配置化**：方案 `llm_rerank/rebeam_key`（单键字符或 Rime
 >   键名，支持 `Control+grave` 等修饰；**空/缺键 = 不开启全量重算**）。
 >   `llm_processor.lua` 每键读配置并匹配键码/修饰；env 兼容
