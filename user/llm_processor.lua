@@ -803,6 +803,44 @@ local function pkeys_commit(env, k)
 end
 _G.llm_pkeys_commit = pkeys_commit   -- 冒烟/排障入口
 
+-- 自动精算隐藏句提交（2026-12-15）：临时单候选菜单覆盖整个活动段 → 常规
+-- 提交路径（与 pkeys 同款 ConfirmCurrentSelection，常规菜单不被提前改动）。
+local function cloud_commit(env, txt)
+    local ctx = env and env.engine and env.engine.context
+    if not ctx or not ctx:is_composing() then return false end
+    local comp = ctx.composition
+    local seg = comp and comp:back()
+    if not seg or type(txt) ~= "string" or txt == "" then return false end
+    local ctor = _G.Candidate
+    if not ctor then return false end
+    local okc, cand = pcall(ctor, "llm_cloud", seg.start, seg._end, txt, "")
+    if not okc or not cand then return false end
+    local okm = pcall(function()
+        local tr = Translation(function()
+            coroutine.yield(cand)
+        end)
+        local m = Menu()
+        m:add_translation(tr)
+        seg.menu = m
+        seg.selected_index = 0
+    end)
+    if not okm then return false end
+    local okq = pcall(function() ctx:confirm_current_selection() end)
+    return okq and true or false
+end
+_G.llm_cloud_commit = cloud_commit   -- 冒烟/排障入口
+
+local function cloud_current_code(ctx)
+    local inp = (ctx and ctx.input) or ""
+    local comp = ctx and ctx.composition
+    local seg = comp and comp:back()
+    if seg and type(seg.start) == "number" and type(seg._end) == "number"
+            and seg._end > seg.start and seg._end <= #inp then
+        return inp:sub(seg.start + 1, seg._end)
+    end
+    return inp
+end
+
 -- ═══ 全量重算键（2026-12-15 同步源码版 12.15-1）═══
 -- 方案配置 llm_rerank/rebeam_key：单个字符（如 ` / ;）或 Rime 键名
 -- （如 grave / F9，支持修饰如 Control+grave）；**空/缺键 = 不开启全量重算**
@@ -872,9 +910,10 @@ local function parse_rebeam_spec(spec)
     return mods
 end
 
--- 读取方案 rebeam_key（config 优先）→ env 覆盖 → _G 冒烟钩子兜底
+-- 读取方案 rebeam_key（config 优先）→ env 覆盖 → _G 冒烟钩子兜底。
+-- 2026-12-15 用户令：缺键 = 默认反引号（额外选重键）；显式空串 = 关闭。
 local function resolve_rebeam_spec(env)
-    local spec = ""
+    local spec = nil
     pcall(function()
         local sc = env.engine.schema.config
         if sc and sc.get_string then
@@ -882,6 +921,7 @@ local function resolve_rebeam_spec(env)
             if type(sv) == "string" then spec = sv end
         end
     end)
+    if spec == nil then spec = "`" end
     local e = os.getenv("RIME_LLM_REBEAM")
     if e and e ~= "" then
         if e == "0" then spec = ""
@@ -910,7 +950,23 @@ local function processor(key, env)
     -- 快照，消除 prepare/score 读取竞态）
     _G.llm_key_seq = (_G.llm_key_seq or 0) + 1
 
-    -- ═══ 全量重算键 + 67890 长度键（源码版 llm_pkeys 同构）═══
+    -- 自动精算提示条清理：非组合态 / Escape / 编辑键立即收起旧提示与任务
+    -- （组合提交另由 commit_notifier 清理；普通续打键由 filter 重新调度）。
+    do
+        local ctx0 = env.engine.context
+        if llm_prep and llm_prep.cloud_rebeam_reset then
+            local comp0 = false
+            pcall(function() comp0 = ctx0 and ctx0:is_composing() or false end)
+            local kr = ""
+            pcall(function() kr = key:repr() end)
+            if (not comp0) or kr == "Escape" or kr == "BackSpace"
+                    or kr == "Delete" then
+                pcall(llm_prep.cloud_rebeam_reset)
+            end
+        end
+    end
+
+    -- ═══ 额外选重键 + 67890 长度键（源码版 llm_pkeys 同构）═══
     -- 本处理器在 processors 最前（安装器保证，speller 之前），两类键先于
     -- 其它组件受理；不受理时原样放行（标点/隔音等其它组件处理）。
     do
@@ -919,37 +975,41 @@ local function processor(key, env)
         if rspec and kc == rspec.keycode then
             local c, a, s = key_mods(key)
             if c == rspec.ctrl and a == rspec.alt and s == rspec.shift then
-                -- 全量重算（2026-12-13 用户令 ②；2026-12-14 改为方案配置
-                -- llm_rerank/rebeam_key，空 = 关闭）：beam10 全量重算并替换
-                -- 候选 1/2 句（纠错编辑边并入本次重算）；组合态 ∧ 整句模式
-                -- ∧ 模型就绪才受理。同码 set_input 不重译（Segmentation::
-                -- Reset 保留 kGuess 段）→ 末段先打回 kVoid 强制重翻译；
-                -- filter 消费 _G.llm_rebeam_pending 跑 beam10。
+                -- 额外选重键（2026-12-15 用户令）：全量精算已改为每键后台
+                -- 自动执行（结果隐藏槽位、不进常规候选框）；本键在整句模式
+                -- 组合态下：就绪 → 提交精算句；计算中/未就绪 → 吞键不等待。
                 local ctx = env.engine.context
                 local composing = ctx and ctx:is_composing()
-                local ready = false
-                if composing and llm_prep and llm_prep.is_ready then
-                    local okr, rd = pcall(llm_prep.is_ready)
-                    ready = okr and rd == true
-                end
                 local sent = false
-                if ready then
-                    pcall(function()
-                        sent = env.engine.schema.config
-                            :get_bool("llm_rerank/sentence_mode") == true
-                    end)
-                end
-                if composing and ready and sent then
-                    local comp = ctx.composition
-                    local seg = comp and comp:back()
-                    if seg then
-                        pcall(function() seg.status = "kVoid" end)
-                        pcall(function() ctx.input = ctx.input end)
-                        _G.llm_rebeam_pending = true
+                pcall(function()
+                    sent = env.engine.schema.config
+                        :get_bool("llm_rerank/sentence_mode") == true
+                end)
+                if composing and sent then
+                    local mod = llm_prep
+                    if not (mod and mod.cloud_rebeam_query) then
+                        local okr, m = pcall(require, "rime_llm")
+                        if okr then mod = m; llm_prep = m end
+                    end
+                    if not (mod and mod.cloud_rebeam_query) then
+                        return 2   -- 旧 DLL 无自动精算接口：原样放行
+                    end
+                    local st, txt = 0, ""
+                    local okq, s1, t1 = pcall(mod.cloud_rebeam_query,
+                        ctx.input or "", cloud_current_code(ctx))
+                    if okq then
+                        st = tonumber(s1) or 0
+                        txt = tostring(t1 or "")
+                    end
+                    if st == 2 and txt ~= "" and cloud_commit(env, txt) then
+                        if mod.cloud_rebeam_reset then
+                            pcall(mod.cloud_rebeam_reset)
+                        end
                         return 1   -- kAccepted
                     end
+                    return 1   -- 计算中/未就绪/失败：吞键，不等待、不输入标点
                 end
-                return 2   -- 命中重算键但条件不满足：原样放行
+                return 2   -- 非整句模式/非组合态：原样放行
             end
         end
         local digit = ({ [0x36] = 6, [0x37] = 7, [0x38] = 8,
@@ -1032,6 +1092,10 @@ local function processor(key, env)
                 -- lua 侧挂账条目随代次废弃。评分结果槽保留——已完成的成果
                 -- 仍可被后续 query 收割回填。
                 if _G.llm_async_cancel then pcall(_G.llm_async_cancel) end
+                -- 自动精算提示条：提交后立即收起隐藏结果与提示（2026-12-15）
+                if llm_prep and llm_prep.cloud_rebeam_reset then
+                    pcall(llm_prep.cloud_rebeam_reset)
+                end
                 -- 增量前缀（2026-12-02）：提交后立即在后台预热下一窗。
                 -- 未超 cap = 只 decode 新词；超 cap = 20-token 重置在这里
                 -- 做掉（否则落在下一键的评分路径上）。文本优先用归因条带

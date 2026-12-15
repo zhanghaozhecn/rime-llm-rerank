@@ -2587,6 +2587,529 @@ static int lua_async_cancel(lua_State * L) {
 }
 
 // ============================================================
+// 自动全量精算（2026-12-15，与源码版同构）：
+//   · 每键常规 beam 排序后后台调度 beam10 全量精算（隐藏槽位，不进候选框）
+//   · 额外选重键（默认反引号）就绪时由 processor 提交精算句；计算中吞键
+//   · 独立提示条：计算中 / 键 精算：句（与首选不同时）；同一顶层 GDI 小窗，
+//     不占常规候选框、不抢焦点、不可点击。
+// 结果槽只保留当前输入（input+code）最新一代；下一键 submit 取消旧任务。
+struct CloudJob {
+  long long gen = 0;
+  std::string input;
+  std::string code;
+  std::string ctx;
+  std::string base_top;
+  std::string key_disp;
+  int sent_beam = 4;
+  bool corr = false;
+  bool xingma = false;
+};
+static std::mutex g_cloud_mu;
+static std::condition_variable g_cloud_cv;
+static std::atomic<bool> g_cloud_cancel{false};
+static long long g_cloud_gen = 0;
+static bool g_cloud_has_job = false;
+static CloudJob g_cloud_job;
+static std::chrono::steady_clock::time_point g_cloud_due{};
+static std::string g_cloud_cur_input, g_cloud_cur_code;
+static int g_cloud_result_state = 0;  // 0 none / 1 computing / 2 ready
+static long long g_cloud_result_gen = -1;
+static std::string g_cloud_result_text;
+static double g_cloud_result_p = 0.0;
+static std::atomic<bool> g_cloud_worker_started{false};
+static const bool g_cloud_auto_on = [] {
+  const char *e = getenv("RIME_LLM_AUTO_REBEAM");
+  return !(e && e[0] == '0');
+}();
+static const int g_cloud_quiet_ms = [] {
+  const char *e = getenv("RIME_LLM_CLOUD_QUIET_MS");
+  if (!e || !*e) return 100;
+  int v = atoi(e);
+  return v < 0 ? 0 : (v > 1000 ? 1000 : v);
+}();
+static const double g_cloud_deadline_ms = [] {
+  const char *e = getenv("RIME_LLM_CLOUD_DEADLINE_MS");
+  if (!e || !*e) return 700.0;
+  double v = atof(e);
+  return (v >= 50.0 && v <= 5000.0) ? v : 700.0;
+}();
+
+// ── 独立提示条（GDI 分层小窗，专用消息线程）────────────────────────────
+static std::wstring cloud_u8_to_w(const std::string &s) {
+  if (s.empty()) return std::wstring();
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+  if (n <= 0) return std::wstring();
+  std::wstring w((size_t)n, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+  return w;
+}
+
+struct CloudHintState {
+  std::mutex mu;
+  std::condition_variable cv;
+  std::wstring text;
+  bool visible = false;
+  HWND fg = nullptr;
+  HWND hwnd = nullptr;
+  HFONT font = nullptr;
+  bool started = false;
+};
+static CloudHintState &cloud_hint() {
+  static CloudHintState *st = new CloudHintState();
+  return *st;
+}
+
+static HFONT cloud_hint_font(HWND hwnd) {
+  CloudHintState &st = cloud_hint();
+  if (st.font) return st.font;
+  int h = -12;
+  NONCLIENTMETRICSW ncm{sizeof(NONCLIENTMETRICSW)};
+  if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+    h = ncm.lfMessageFont.lfHeight;
+  st.font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                        DEFAULT_PITCH | FF_DONTCARE, nullptr);
+  return st.font;
+}
+
+static void cloud_hint_paint(HWND hwnd, HDC hdc) {
+  std::wstring text;
+  {
+    std::lock_guard<std::mutex> lk(cloud_hint().mu);
+    text = cloud_hint().text;
+  }
+  RECT rc{};
+  GetClientRect(hwnd, &rc);
+  HBRUSH bg = CreateSolidBrush(GetSysColor(COLOR_INFOBK));
+  FillRect(hdc, &rc, bg);
+  DeleteObject(bg);
+  HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DSHADOW));
+  HPEN old_pen = (HPEN)SelectObject(hdc, pen);
+  HBRUSH old_bsh = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+  Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+  SelectObject(hdc, old_bsh);
+  SelectObject(hdc, old_pen);
+  DeleteObject(pen);
+  HFONT font = cloud_hint_font(hwnd);
+  HFONT old = (HFONT)SelectObject(hdc, font);
+  SetBkMode(hdc, TRANSPARENT);
+  SetTextColor(hdc, GetSysColor(COLOR_INFOTEXT));
+  RECT tr = rc;
+  tr.left += 10;
+  tr.right -= 10;
+  DrawTextW(hdc, text.c_str(), (int)text.size(), &tr,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+  SelectObject(hdc, old);
+}
+
+struct CloudCandFind {
+  HWND self;
+  DWORD tid;
+  RECT caret;
+  HWND best;
+  RECT best_rc;
+  long best_dist;
+};
+static BOOL CALLBACK cloud_enum_cand(HWND h, LPARAM lp) {
+  auto *f = reinterpret_cast<CloudCandFind *>(lp);
+  if (!h || h == f->self || !IsWindowVisible(h)) return TRUE;
+  DWORD pid = 0;
+  if (GetWindowThreadProcessId(h, &pid) != f->tid) return TRUE;
+  LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  if (!(ex & WS_EX_LAYERED) || !(ex & WS_EX_NOACTIVATE)) return TRUE;
+  RECT r{};
+  if (!GetWindowRect(h, &r)) return TRUE;
+  const int w = r.right - r.left, hgt = r.bottom - r.top;
+  if (w < 40 || hgt < 20 || w > 1600 || hgt > 1000) return TRUE;
+  long dx = 0, dy = 0;
+  if (f->caret.left > r.right) dx = f->caret.left - r.right;
+  else if (r.left > f->caret.right) dx = r.left - f->caret.right;
+  if (f->caret.bottom < r.top) dy = r.top - f->caret.bottom;
+  else if (r.bottom < f->caret.top) dy = f->caret.top - r.bottom;
+  long dist = dx * 4 + dy;
+  if (!f->best || dist < f->best_dist) {
+    f->best = h;
+    f->best_rc = r;
+    f->best_dist = dist;
+  }
+  return TRUE;
+}
+
+static void cloud_hint_apply(HWND hwnd) {
+  CloudHintState &st = cloud_hint();
+  std::wstring text;
+  bool want = false;
+  HWND fg = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(st.mu);
+    text = st.text;
+    want = st.visible;
+    fg = st.fg;
+  }
+  if (!want || text.empty()) {
+    ShowWindow(hwnd, SW_HIDE);
+    return;
+  }
+  RECT caret{};
+  DWORD pid = 0;
+  DWORD tid = fg ? GetWindowThreadProcessId(fg, &pid) : 0;
+  bool have_caret = false;
+  if (tid) {
+    GUITHREADINFO gti{sizeof(GUITHREADINFO)};
+    if (GetGUIThreadInfo(tid, &gti) && gti.rcCaret.right > gti.rcCaret.left) {
+      caret = gti.rcCaret;
+      have_caret = true;
+    }
+  }
+  if (!have_caret) {
+    POINT pt{};
+    GetCursorPos(&pt);
+    caret = {pt.x, pt.y, pt.x + 2, pt.y + 18};
+  }
+  CloudCandFind cf{};
+  cf.self = hwnd;
+  cf.tid = tid;
+  cf.caret = caret;
+  cf.best_dist = 0x7fffffff;
+  if (tid) EnumWindows(&cloud_enum_cand, (LPARAM)&cf);
+
+  HDC hdc = GetDC(hwnd);
+  HFONT old = (HFONT)SelectObject(hdc, cloud_hint_font(hwnd));
+  RECT calc{0, 0, 0, 0};
+  DrawTextW(hdc, text.c_str(), (int)text.size(), &calc,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+  TEXTMETRICW tm{};
+  GetTextMetricsW(hdc, &tm);
+  SelectObject(hdc, old);
+  ReleaseDC(hwnd, hdc);
+
+  const int pad_x = 10, pad_y = 5, max_w = 520;
+  int width = (int)(calc.right - calc.left) + pad_x * 2;
+  if (width > max_w) width = max_w;
+  if (width < 60) width = 60;
+  int height = tm.tmHeight + pad_y * 2;
+
+  RECT work{};
+  RECT ref = cf.best ? cf.best_rc : caret;
+  HMONITOR mon = MonitorFromRect(&ref, MONITOR_DEFAULTTONEAREST);
+  if (mon) {
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    if (GetMonitorInfoW(mon, &mi)) work = mi.rcWork;
+  }
+  int x = cf.best ? cf.best_rc.left : caret.left;
+  int y = cf.best ? cf.best_rc.bottom + 4 : caret.bottom + 4;
+  if (work.bottom > work.top && y + height > work.bottom) {
+    y = (cf.best ? cf.best_rc.top : caret.top) - height - 4;
+  }
+  if (work.right > work.left && x + width > work.right)
+    x = work.right - width;
+  if (work.left && x < work.left) x = work.left;
+  if (y < work.top) y = work.top;
+  SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height,
+               SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  InvalidateRect(hwnd, nullptr, TRUE);
+  UpdateWindow(hwnd);
+}
+
+static LRESULT CALLBACK cloud_hint_proc(HWND hwnd,
+                                        UINT msg,
+                                        WPARAM wp,
+                                        LPARAM lp) {
+  switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_MOUSEACTIVATE:
+      return MA_NOACTIVATE;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC hdc = BeginPaint(hwnd, &ps);
+      cloud_hint_paint(hwnd, hdc);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_APP + 1:
+      cloud_hint_apply(hwnd);
+      return 0;
+    case WM_TIMER: {
+      if (wp == 1) {
+        CloudHintState &st = cloud_hint();
+        std::lock_guard<std::mutex> lk(st.mu);
+        if (st.visible && GetForegroundWindow() != st.fg) {
+          st.visible = false;
+          st.text.clear();
+          ShowWindow(hwnd, SW_HIDE);
+        }
+      }
+      return 0;
+    }
+    default:
+      return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+}
+
+static void cloud_hint_thread() {
+  CloudHintState &st = cloud_hint();
+  HINSTANCE hi = GetModuleHandleW(nullptr);
+  WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+  wc.lpfnWndProc = &cloud_hint_proc;
+  wc.hInstance = hi;
+  wc.lpszClassName = L"RimeLlmCloudHintBar";
+  wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  RegisterClassExW(&wc);
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+      L"RimeLlmCloudHintBar", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hi,
+      nullptr);
+  {
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.hwnd = hwnd;
+    st.started = true;
+  }
+  st.cv.notify_all();
+  if (!hwnd) return;
+  SetTimer(hwnd, 1, 120, nullptr);
+  MSG m;
+  while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+  }
+}
+
+static void cloud_hint_update(int state, const std::string &text,
+                              const std::string &key) {
+  static const bool ui_on = [] {
+    const char *e = getenv("RIME_LLM_CLOUD_HINT");
+    return !(e && e[0] == '0');
+  }();
+  if (!ui_on) return;
+  CloudHintState &st = cloud_hint();
+  if (state != 1 && (state != 2 || text.empty())) {
+    // 隐藏请求不创建窗口线程（首次键前的 reset 不落盘/不建窗）。
+    std::lock_guard<std::mutex> lk(st.mu);
+    st.text.clear();
+    st.visible = false;
+    if (st.hwnd) PostMessageW(st.hwnd, WM_APP + 1, 0, 0);
+    return;
+  }
+  {
+    std::unique_lock<std::mutex> lk(st.mu);
+    if (!st.started) {
+      st.started = true;  // 先占位，避免重复起线程
+      std::thread(cloud_hint_thread).detach();
+      st.cv.wait_for(lk, std::chrono::milliseconds(500),
+                     [&] { return st.hwnd != nullptr; });
+    }
+    if (state == 1) {
+      st.text = L"⟳ 精算中…";
+      st.visible = true;
+    } else {
+      std::wstring k = cloud_u8_to_w(key);
+      if (k.empty()) k = L"`";
+      st.text = k + L" 精算：" + cloud_u8_to_w(text);
+      st.visible = true;
+    }
+    st.fg = GetForegroundWindow();
+    if (st.hwnd) PostMessageW(st.hwnd, WM_APP + 1, 0, 0);
+  }
+}
+
+static void cloud_worker_loop();
+
+static void lua_push_opt_int(lua_State *L, const char *key, int def,
+                             int *out) {
+  lua_getfield(L, 3, key);
+  if (lua_isnumber(L, -1)) *out = (int)lua_tointeger(L, -1);
+  lua_pop(L, 1);
+  (void)def;
+}
+static void lua_push_opt_bool(lua_State *L, const char *key, bool def,
+                              bool *out) {
+  lua_getfield(L, 3, key);
+  if (lua_isboolean(L, -1)) *out = lua_toboolean(L, -1) != 0;
+  lua_pop(L, 1);
+  (void)def;
+}
+static std::string lua_opt_str_field(lua_State *L, const char *key,
+                                     int idx, const std::string &def) {
+  lua_getfield(L, idx, key);
+  std::string r = def;
+  if (lua_isstring(L, -1)) r = lua_tostring(L, -1);
+  lua_pop(L, 1);
+  return r;
+}
+
+// llm.cloud_rebeam_submit(code, ctx, opts) → bool
+// opts: input, base_top, key, beam, corr, xingma
+static int lua_cloud_rebeam_submit(lua_State *L) {
+  if (!g_cloud_auto_on) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  const char *code = luaL_optstring(L, 1, "");
+  const char *ctx = luaL_optstring(L, 2, "");
+  CloudJob job;
+  job.code = code ? code : "";
+  job.ctx = ctx ? ctx : "";
+  job.input = lua_opt_str_field(L, "input", 3, job.code);
+  job.base_top = lua_opt_str_field(L, "base_top", 3, "");
+  job.key_disp = lua_opt_str_field(L, "key", 3, "`");
+  int beam = 4;
+  if (lua_istable(L, 3)) {
+    lua_push_opt_int(L, "beam", 4, &beam);
+    lua_push_opt_bool(L, "corr", false, &job.corr);
+    lua_push_opt_bool(L, "xingma", false, &job.xingma);
+  }
+  job.sent_beam = beam >= 1 && beam <= 32 ? beam : 4;
+  if (job.code.empty() || job.input.empty() || !g_loaded.load() ||
+      !rime_llm_beam::Beam::Instance().ready()) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  if (!g_cloud_worker_started.load()) {
+    std::lock_guard<std::mutex> lk(g_cloud_mu);
+    if (!g_cloud_worker_started.load()) {
+      std::thread(cloud_worker_loop).detach();
+      g_cloud_worker_started.store(true);
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_cloud_mu);
+    ++g_cloud_gen;
+    const long long gen = g_cloud_gen;
+    g_cloud_cancel.store(true);
+    job.gen = gen;
+    g_cloud_job = job;
+    g_cloud_due = std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(g_cloud_quiet_ms);
+    g_cloud_has_job = true;
+    g_cloud_cur_input = job.input;
+    g_cloud_cur_code = job.code;
+    g_cloud_result_state = 1;
+    g_cloud_result_gen = gen;
+    g_cloud_result_text.clear();
+  }
+  g_cloud_cv.notify_all();
+  cloud_hint_update(1, "", job.key_disp);  // 立即显示「计算中」
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+// llm.cloud_rebeam_query(input, code) → state, text
+// 0=无/不匹配/关闭，1=计算中（吞键），2=就绪（提交 text）
+static int lua_cloud_rebeam_query(lua_State *L) {
+  const char *input = luaL_optstring(L, 1, "");
+  const char *code = luaL_optstring(L, 2, "");
+  int st = 0;
+  std::string text;
+  {
+    std::lock_guard<std::mutex> lk(g_cloud_mu);
+    if (g_cloud_auto_on && input && code &&
+        g_cloud_cur_input == input && g_cloud_cur_code == code &&
+        g_cloud_result_gen == g_cloud_gen) {
+      if (g_cloud_result_state == 1) st = 1;
+      else if (g_cloud_result_state == 2 && !g_cloud_result_text.empty()) {
+        st = 2;
+        text = g_cloud_result_text;
+      }
+    }
+  }
+  lua_pushinteger(L, st);
+  lua_pushstring(L, text.c_str());
+  return 2;
+}
+
+// llm.cloud_rebeam_reset()：取消在途任务、清结果与提示（提交/退出组合）
+static int lua_cloud_rebeam_reset(lua_State *L) {
+  {
+    std::lock_guard<std::mutex> lk(g_cloud_mu);
+    ++g_cloud_gen;
+    g_cloud_cancel.store(true);
+    g_cloud_has_job = false;
+    g_cloud_result_state = 0;
+    g_cloud_result_gen = g_cloud_gen;
+    g_cloud_result_text.clear();
+    g_cloud_cur_input.clear();
+    g_cloud_cur_code.clear();
+    g_cloud_cv.notify_all();
+  }
+  cloud_hint_update(0, "", "");
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+static void cloud_worker_loop() {
+  for (;;) {
+    CloudJob job;
+    {
+      std::unique_lock<std::mutex> lk(g_cloud_mu);
+      while (!g_cloud_has_job) g_cloud_cv.wait(lk);
+      job = g_cloud_job;
+      g_cloud_has_job = false;
+      for (;;) {
+        if (job.gen != g_cloud_gen) break;
+        if (std::chrono::steady_clock::now() >= g_cloud_due) break;
+        g_cloud_cv.wait_until(lk, g_cloud_due);
+        if (g_cloud_has_job) {
+          job = g_cloud_job;
+          g_cloud_has_job = false;
+        }
+      }
+      if (job.gen != g_cloud_gen) continue;
+      g_cloud_cancel.store(false);
+    }
+    bool ok = false;
+    rime_llm_beam::Result r;
+    if (g_loaded.load() && g_ctx && g_vocab &&
+        rime_llm_beam::Beam::Instance().ready()) {
+      std::lock_guard<std::mutex> lk(g_mutex);
+      if (!g_cloud_cancel.load()) {
+        auto ids = ctx_ids_with_prefix(job.ctx.c_str(), "", nullptr);
+        if (!ids.empty() && g_vocab) {
+          const int vs = llama_vocab_n_tokens(g_vocab);
+          float m = 0.0f;
+          double lse = 0.0;
+          const float *cl = ensure_ctx_kv(ids, vs, m, lse);
+          if (cl) {
+            std::vector<float> root(cl, cl + vs);
+            std::vector<uint32_t> beam_ids(ids.begin(), ids.end());
+            ok = rime_llm_beam::Beam::Instance().RunFull(
+                job.code, beam_ids, root, nullptr, &g_cloud_cancel,
+                g_cloud_deadline_ms, 10, job.corr && !job.xingma, &r);
+          }
+        }
+      }
+    }
+    const bool cancelled = g_cloud_cancel.load();
+    {
+      std::lock_guard<std::mutex> lk(g_cloud_mu);
+      if (job.gen != g_cloud_gen) continue;
+      if (ok && r.ok && !r.sentences.empty() && !cancelled &&
+          !r.sentences[0].text.empty()) {
+        g_cloud_result_state = 2;
+        g_cloud_result_gen = job.gen;
+        g_cloud_result_text = r.sentences[0].text;
+        g_cloud_result_p = !r.sentence_p.empty() ? r.sentence_p[0] : r.pfull;
+      } else {
+        g_cloud_result_state = 0;
+        g_cloud_result_gen = job.gen;
+        g_cloud_result_text.clear();
+      }
+    }
+    if (ok && r.ok && !r.sentences.empty() && !cancelled &&
+        !r.sentences[0].text.empty()) {
+      if (r.sentences[0].text != job.base_top)
+        cloud_hint_update(2, r.sentences[0].text, job.key_disp);
+      else
+        cloud_hint_update(0, "", "");
+    } else {
+      cloud_hint_update(0, "", "");
+    }
+  }
+}
+
+// ============================================================
 // Lua API
 // ============================================================
 static int lua_prepare(lua_State * L) {
@@ -3030,6 +3553,9 @@ static int lua_index(lua_State * L) {
     else if (strcmp(key, "async_wait") == 0)     lua_pushcfunction(L, lua_async_wait);
     else if (strcmp(key, "async_poll") == 0)     lua_pushcfunction(L, lua_async_poll);
     else if (strcmp(key, "async_cancel") == 0)   lua_pushcfunction(L, lua_async_cancel);
+    else if (strcmp(key, "cloud_rebeam_submit") == 0) lua_pushcfunction(L, lua_cloud_rebeam_submit);
+    else if (strcmp(key, "cloud_rebeam_query") == 0)  lua_pushcfunction(L, lua_cloud_rebeam_query);
+    else if (strcmp(key, "cloud_rebeam_reset") == 0)  lua_pushcfunction(L, lua_cloud_rebeam_reset);
     else if (strcmp(key, "model_path") == 0) lua_pushstring(L, g_model_path.c_str());
     else if (strcmp(key, "max_ctx") == 0)   lua_pushinteger(L, g_max_ctx_tokens);
     else if (strcmp(key, "n_threads") == 0) lua_pushinteger(L, g_n_threads);
@@ -3774,6 +4300,14 @@ extern "C" __declspec(dllexport) int luaopen_rime_llm(lua_State * L) {
     lua_setfield(L, -2, "async_poll");
     lua_pushcfunction(L, lua_async_cancel);
     lua_setfield(L, -2, "async_cancel");
+
+    // 自动全量精算（2026-12-15）：后台 beam10 隐藏槽位 + 额外选重键查询
+    lua_pushcfunction(L, lua_cloud_rebeam_submit);
+    lua_setfield(L, -2, "cloud_rebeam_submit");
+    lua_pushcfunction(L, lua_cloud_rebeam_query);
+    lua_setfield(L, -2, "cloud_rebeam_query");
+    lua_pushcfunction(L, lua_cloud_rebeam_reset);
+    lua_setfield(L, -2, "cloud_rebeam_reset");
 
     // N-gram 组句器（2026-11-23 整句模式第②段）：load/sentences/status
     lua_pushcfunction(L, lua_ngram_load);

@@ -449,6 +449,12 @@ struct Beam::Impl {
   // 纠错编辑边（2026-12-14 插件同步）：一次性全量重算（`` ` ``）时由
   // bridge 置位、Run 后恢复；按键路径保持 false（源码 12-09 通道语义）。
   bool corr = false;
+  // 后台自动精算（2026-12-15 同步源码版）：bg=true 时不读/不写增量缓存。
+  bool bg = false;
+  int bg_max_edits = -1;
+  const std::atomic<bool> *cancel = nullptr;
+  bool has_deadline = false;
+  std::chrono::steady_clock::time_point deadline;
   float conf_tau = 0.99f;  // 前缀概率质量阈值（>0）；<0 = 回退边距规则
   float conf_delta = 3.0f; // 边距规则阈值（调试用）
   int ctx_size = 4096;  // 已废弃（Step A 后 n_ctx 归 filter 的共享 context）
@@ -633,6 +639,21 @@ struct Beam::Impl {
       }
       keep.insert(r.seq);
     }
+    for (int id = kSeqBase + 1; id < max_seq; id++)
+      if (!keep.count(id)) ReleaseSeq(id);
+  }
+
+  // 后台自动精算每位置后释放不再被引用的 seq（源码版 PruneBgSeqs 同构）。
+  void PruneBgSeqs(std::vector<std::vector<Hyp>> &buckets) {
+    std::unordered_set<int> keep;
+    for (auto &st : cache.states)
+      if (st.second.seq > kSeqBase) keep.insert(st.second.seq);
+    for (auto &v : cache.out)
+      for (auto &kv : v)
+        if (kv.second.parent_seq > kSeqBase) keep.insert(kv.second.parent_seq);
+    for (auto &v : buckets)
+      for (auto &h : v)
+        if (h.parent_seq > kSeqBase) keep.insert(h.parent_seq);
     for (int id = kSeqBase + 1; id < max_seq; id++)
       if (!keep.count(id)) ReleaseSeq(id);
   }
@@ -1165,6 +1186,46 @@ bool Beam::Run(const std::string &code, const std::vector<uint32_t> &ctx_ids,
                    extra_out);
 }
 
+bool Beam::RunFull(const std::string &code,
+                   const std::vector<uint32_t> &ctx_ids,
+                   const std::vector<float> &root_logits,
+                   const std::vector<LatEdge> *lattice,
+                   const std::atomic<bool> *cancel, double deadline_ms,
+                   int beam, bool corr, Result *out) {
+  if (!ready_ || !impl_ || !out) return false;
+  Impl &s = *impl_;
+  if (!s.ctx || !s.ctx_mu) return false;
+  if (ctx_ids.empty() || (int)root_logits.size() != s.n_vocab) return false;
+  const int beam_save = s.beam;
+  const bool corr_save = s.corr;
+  const bool bg_save = s.bg;
+  const int bg_max_save = s.bg_max_edits;
+  const bool has_dl_save = s.has_deadline;
+  const auto dl_save = s.deadline;
+  const std::atomic<bool> *cancel_save = s.cancel;
+  s.beam = beam < 1 ? 1 : (beam > 32 ? 32 : beam);
+  s.corr = corr;
+  s.bg = true;
+  s.bg_max_edits = -1;
+  s.cancel = cancel;
+  s.has_deadline = deadline_ms > 0.0;
+  if (s.has_deadline)
+    s.deadline = std::chrono::steady_clock::now() +
+                 std::chrono::milliseconds((long long)deadline_ms);
+  s.cache = BeamCache{};
+  s.ResetSeqAlloc();
+  const bool ok = RunLocked(code, ctx_ids, root_logits, true, lattice, out);
+  s.beam = beam_save;
+  s.corr = corr_save;
+  s.bg = bg_save;
+  s.bg_max_edits = bg_max_save;
+  s.has_deadline = has_dl_save;
+  s.deadline = dl_save;
+  s.cancel = cancel_save;
+  s.ResetSeqAlloc();
+  return ok;
+}
+
 bool Beam::RunLocked(const std::string &code,
                      const std::vector<uint32_t> &prefix_ids,
                      const std::vector<float> &root_logits_in,
@@ -1174,6 +1235,9 @@ bool Beam::RunLocked(const std::string &code,
   Impl &s = *impl_;
   const int n = (int)code.size();
   if (n == 0) return false;
+  if (s.cancel && s.cancel->load()) return false;
+  if (s.has_deadline && std::chrono::steady_clock::now() > s.deadline)
+    return false;
   beam_log("beam: enter code='%s' n=%d lat=%d ext=%d", code.c_str(), n,
            lattice ? (int)lattice->size() : -1, ext_prefix ? 1 : 0);
   const auto t_start = std::chrono::steady_clock::now();
@@ -1416,6 +1480,9 @@ bool Beam::RunLocked(const std::string &code,
   };
   std::vector<std::vector<SEdge>> edges((size_t)n);
   for (int st = 0; st < n; st++) {
+    if (s.cancel && s.cancel->load()) return false;
+    if (s.has_deadline && std::chrono::steady_clock::now() > s.deadline)
+      return false;
     if (syl[(size_t)st].empty()) continue;
     struct St {
       int cur;
@@ -1561,8 +1628,8 @@ bool Beam::RunLocked(const std::string &code,
   int reuse_until = 0;
   int reuse_common = 0;
   BeamCache &cache = s.cache;
-  if (cache.valid && cache.ctx_ids == prefix_ids && cache.beam == s.beam &&
-      !cache.out.empty()) {
+  if (!s.bg && cache.valid && cache.ctx_ids == prefix_ids &&
+      cache.beam == s.beam && !cache.out.empty()) {
     const std::string &old = cache.code;
     const bool append =
         code.size() >= old.size() && code.compare(0, old.size(), old) == 0;
@@ -1606,12 +1673,14 @@ bool Beam::RunLocked(const std::string &code,
   std::vector<float> root_own;
   const std::vector<float> *rootp = &root_logits_in;
   if (!reused) {
-    cache = BeamCache{};
-    s.ResetSeqAlloc();
+    if (!s.bg) {
+      cache = BeamCache{};
+      s.ResetSeqAlloc();
+    }
     if (ext_prefix) {
       // 前缀交接：不下发本键用不到的根 logits 时也要落 cache，供下一键
       // reused 复用（cache.root_logits）。
-      cache.root_logits = root_logits_in;
+      if (!s.bg) cache.root_logits = root_logits_in;
     } else {
       llama_batch b = llama_batch_init((int)prefix_ids.size(), 0, 1);
       for (size_t i = 0; i < prefix_ids.size(); i++) {
@@ -1635,7 +1704,7 @@ bool Beam::RunLocked(const std::string &code,
       const float *lg = llama_get_logits_ith(s.ctx, prefix_len - 1);
       if (!lg) return false;
       std::memcpy(root_own.data(), lg, sizeof(float) * (size_t)s.n_vocab);
-      cache.root_logits = root_own;
+      if (!s.bg) cache.root_logits = root_own;
       rootp = &root_own;
     }
   }
@@ -1812,6 +1881,9 @@ bool Beam::RunLocked(const std::string &code,
   };
 
   for (int pos = start_pos; pos <= n; pos++) {
+    if (s.cancel && s.cancel->load()) return false;
+    if (s.has_deadline && std::chrono::steady_clock::now() > s.deadline)
+      return false;
     if (buckets[(size_t)pos].empty() || !can[(size_t)pos]) continue;
 
     // 同文本合并（logaddexp），保留 best_path_total 最高的路径做词边界
@@ -2103,6 +2175,13 @@ bool Beam::RunLocked(const std::string &code,
     }
 
     if (pos == n) {
+      if (s.bg && s.bg_max_edits >= 0) {
+        std::vector<Hyp> keep;
+        keep.reserve(active.size());
+        for (auto &h : active)
+          if (h.edits <= s.bg_max_edits) keep.push_back(std::move(h));
+        if (!keep.empty()) active.swap(keep);
+      }
       std::sort(active.begin(), active.end(), [](const Hyp &a, const Hyp &b) {
         double ta = a.total(), tb = b.total();
         if (ta != tb) return ta > tb;
@@ -2392,14 +2471,16 @@ bool Beam::RunLocked(const std::string &code,
       out->ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t_start)
                     .count();
-      cache.valid = true;
-      cache.code = code;
-      cache.ctx_ids = prefix_ids;
-      cache.beam = s.beam;
-      cache.out = std::move(next_out);
-      cache.states = std::move(new_states);
-      cache.pos_hyps = std::move(pos_hyps);
-      s.PruneSeqs(cache.out, cache.states);
+      if (!s.bg) {
+        cache.valid = true;
+        cache.code = code;
+        cache.ctx_ids = prefix_ids;
+        cache.beam = s.beam;
+        cache.out = std::move(next_out);
+        cache.states = std::move(new_states);
+        cache.pos_hyps = std::move(pos_hyps);
+        s.PruneSeqs(cache.out, cache.states);
+      }
       char dbuf[96] = {0};
       {
         int w = 0;
@@ -2518,6 +2599,7 @@ bool Beam::RunLocked(const std::string &code,
         emit_word(e, pos, walpha, cur_full);
       }
     }
+    if (s.bg) s.PruneBgSeqs(buckets);
   }
   beam_log("beam: no final bucket code='%s' n=%d start=%d", code.c_str(), n,
            start_pos);

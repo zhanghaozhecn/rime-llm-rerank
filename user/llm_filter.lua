@@ -1657,6 +1657,42 @@ local function pkeys_bytes_of(s, k)
     return pos
 end
 
+-- 自动全量精算（2026-12-15，源码版同构）：选重键 spec / 调度助手。
+-- 缺键 = 默认反引号；显式空串/环境 RIME_LLM_REBEAM=0 = 关闭自动精算与选重。
+local function cloud_key_spec(sc)
+    local spec = nil
+    pcall(function()
+        local v = sc:get_string("llm_rerank/rebeam_key")
+        if type(v) == "string" then spec = v end
+    end)
+    if spec == nil then spec = "`" end
+    local e = os.getenv("RIME_LLM_REBEAM")
+    if e and e ~= "" then
+        if e == "0" then return nil end
+        if e == "1" then spec = "`" else spec = e end
+    end
+    spec = (spec or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if spec == "" then return nil end
+    return spec
+end
+local function cloud_schedule(llm, sc, cfg, input, code, ctx, base_top)
+    if type(llm) ~= "table"
+            or type(llm.cloud_rebeam_submit) ~= "function" then
+        return false
+    end
+    if os.getenv("RIME_LLM_AUTO_REBEAM") == "0" then return false end
+    local key = cloud_key_spec(sc)
+    if not key then return false end
+    local beam = tonumber(cfg.sent_beam) or 4
+    local e = os.getenv("RIME_LLM_REBEAM_CORR")
+    local corr = (not (e and e ~= "" and e == "0")) and not cfg.xingma
+    local ok, r = pcall(llm.cloud_rebeam_submit, code, ctx or "", {
+        input = input or code, base_top = base_top or "", key = key,
+        beam = beam, corr = corr, xingma = cfg.xingma == true,
+    })
+    return ok and r == true
+end
+
 -- === Filter ===
 return function(translation, env)
     _G.llm_debug_flush()   -- 上一事件残留缓冲落盘（2026-11-27 每键合并兜底）
@@ -1764,6 +1800,20 @@ return function(translation, env)
     --（回填缓存 + 挂账补写）——同指纹重复 query（翻页/候选窗重建）即命中
     -- 0 LLM。收割与当前 query 的指纹无关（收割的是历史任务成果）。
     _G.llm_async_harvest()
+    -- 自动精算隐藏槽位/提示条：输入/活动段/方案变化即清旧状态并取消在途。
+    do
+        local ckey = tostring(_G.llm_schema_id or "") .. "\x1f" ..
+            input .. "\x1f" .. tostring(seg_start) .. ":" ..
+            tostring(seg_end) .. "\x1f" ..
+            tostring(cfg.sentence_mode and 1 or 0)
+        if _G.llm_cloud_input_key ~= ckey then
+            _G.llm_cloud_input_key = ckey
+            _G.llm_cloud_submitted_key = nil
+            if llm and llm.cloud_rebeam_reset then
+                pcall(llm.cloud_rebeam_reset)
+            end
+        end
+    end
     local pattern_ok = enabled and match_code_pattern(code) or false
     -- 常开语料 W：只在 enabled + pattern 匹配时尝试（部分输入码不落行）。
     local rec = enabled and pattern_ok
@@ -1854,25 +1904,11 @@ return function(translation, env)
         if llm.beam_uf_now then
             pcall(llm.beam_uf_now, _G.user_freq_tick or 0)
         end
-        -- 全量重算消费（2026-12-13，源码版同构；2026-12-14 用户令束宽
-        -- 8→**10**）：处理器反引号分支置 _G.llm_rebeam_pending → 本键
-        -- beam10 + ResetCache（弃增量缓存与 seq 池，全量重搜），下一键
-        -- 正常传默认束宽自动冷跑一次。需大池（cpp 池已同步默认 768，
-        -- env RIME_LLM_SEQ_MAX [256,1024] 覆盖）。
-        -- 纠错并入全量重算（2026-12-14 用户令，源码版同构）：一次性重算
-        -- 开编辑边（邻键替换/换位，12-09 通道），Run 后 C++ RAII 恢复——
-        -- 按键路径零编辑边。RIME_LLM_REBEAM_CORR=0 关；形码不启用。
+        -- 2026-12-15 用户令：常规键永远同步走 sent_beam（全量精算已改为
+        -- 每键后台自动执行、结果进隐藏槽位；反引号只负责选取），本键不再
+        -- 同步触发 beam10/ResetCache 替换候选 1/2。
         local beam_n = cfg.sent_beam or 4
         local beam_corr = false
-        if _G.llm_rebeam_pending then
-            _G.llm_rebeam_pending = nil
-            rebeam_used = true
-            beam_n = 10
-            local e = os.getenv("RIME_LLM_REBEAM_CORR")
-            beam_corr = (not (e and e ~= "" and e == "0")) and not cfg.xingma
-            rebeam_corr = beam_corr
-            if llm.reset_cache then pcall(llm.reset_cache) end
-        end
         local okb, br = pcall(llm.beam_sentences, code,
                               (context or "") .. (prefix_text or ""),
                               cand_txts, { beam = beam_n, corr = beam_corr })
@@ -1896,6 +1932,26 @@ return function(translation, env)
             beam_dbg.sent_texts = {}
             for si = 1, #(br.sentences or {}) do
                 beam_dbg.sent_texts[si] = br.sentences[si].text or ""
+            end
+            -- 自动全量精算调度（2026-12-15）：常规候选/排序已落地，后台
+            -- beam10 隐藏槽位（不占常规候选框）；同一输入只提交一次。
+            do
+                local ckey = _G.llm_cloud_input_key
+                if ckey and _G.llm_cloud_submitted_key ~= ckey then
+                    local base_top = top.text or ""
+                    if has_full_word then
+                        local fc = all[1]
+                        if fc and type(fc.text) == "string"
+                                and fc.text ~= "" then
+                            base_top = fc.text
+                        end
+                    end
+                    if cloud_schedule(llm, sc, cfg, input, code,
+                                      (context or "") .. (prefix_text or ""),
+                                      base_top) then
+                        _G.llm_cloud_submitted_key = ckey
+                    end
+                end
             end
             -- 67890 快照（2026-12-13，源码版 g_pkeys_input/top/off 同构）：
             -- 首选句 + 逐字码字节偏移——词终点精确（beam 词路径），多字词

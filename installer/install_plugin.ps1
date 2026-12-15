@@ -373,9 +373,10 @@ $PARAM_DEFAULTS = [ordered]@{
   # 两键保留在读取/写回面（旧方案兼容），落盘恒 false。
   ngram_group = $false
   prefix_confirm = $false
-  # 2026-12-15 同步源码 12.15-1：全量重算键（单键字符或 Rime 键名；
-  # 空/缺键 = 不开启全量重算；纠错已并入全量重算，旧 correction 键退场）。
-  rebeam_key = ''
+  # 2026-12-15：额外选重键（原全量重算键；单键字符或 Rime 键名）——
+  # 全量精算每键后台自动执行、隐藏槽位 + 独立提示条；本键选取精算句。
+  # 缺键/默认 = 反引号；显式空串 = 关闭自动精算与选重。
+  rebeam_key = '`'
 }
 $PARAM_INT_KEYS  = @("cpu_cores","sent_beam")
 $PARAM_DBL_KEYS  = @("sent_c2_tau")
@@ -415,7 +416,9 @@ function Read-LlmParams([string]$schemaPath) {
       # 引号去壳：双引号（历史 model_path 风格）与单引号（code_pattern 正则风格，
       # 2026-09-30）都要剥——只剥双引号会让正则值带壳，读回界面/逐键保留全错
       if ($v -match '^".*"$' -or $v -match "^'.*'$") { $v = $v.Substring(1, $v.Length - 2) }
-      if ($v -ne '') { $p[$key] = $v }
+      # rebeam_key 显式空串 '' 有意义（= 关闭自动精算与选重），不能再被空值
+      # 过滤吞掉；其余键保持旧口径（空值 = 缺省用默认）。
+      if ($v -ne '' -or $key -eq 'rebeam_key') { $p[$key] = $v }
     }
   }
   return $p
@@ -449,7 +452,7 @@ function Update-LlmSection([string]$schemaPath, [hashtable]$p, [string]$modelPat
   )
   $rk = [string]$p.rebeam_key
   if ($rk) { $sec += "  rebeam_key: " + (Convert-ToYamlScalar $rk) }
-  else { $sec += '  # rebeam_key: <单键字符或 Rime 键名（如 grave / F9）；留空=关闭全量重算>' }
+  else { $sec += "  rebeam_key: ''" }
   if ($modelPath) { $sec += "  model_path: " + (Convert-ToYamlPath $modelPath) }
   else { $sec += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
   $out = @()
@@ -514,7 +517,7 @@ function Get-LlmCfgLines([string]$modelPath, $prior, [bool]$enabled = $true) {
   )
   $rk = [string]$d.rebeam_key
   if ($rk) { $l += "  rebeam_key: " + (Convert-ToYamlScalar $rk) }
-  else { $l += '  # rebeam_key: <单键字符或 Rime 键名（如 grave / F9）；留空=关闭全量重算>' }
+  else { $l += "  rebeam_key: ''" }
   if ($modelPath) { $l += "  model_path: " + (Convert-ToYamlPath $modelPath) }
   else { $l += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
   return $l
@@ -1223,8 +1226,8 @@ function Run-InstallerGui {
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
   $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n仅字词模式显示/生效；整句模式不限制输入编码（本项隐藏、不生效）。"
-  $tipMaxCand = "整句档参数（2026-12-15）：`n· 组句束宽 sent_beam（4-8，默认 4）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本。束宽不足时可按『全量重算键』（方案 rebeam_key）做一次 beam10 全量重算（候选 1/2 句整体替换）。`n字词模式无配置项：CE 固定 32 行/步、CE1-3 三步（CE1 免费），该项已退出配置面。"
-  $tipRebeam = "全量重算键（仅整句模式显示/生效；方案 llm_rerank/rebeam_key）：单个字符（如 ; 或反引号）或 Rime 键名（如 grave / F9，支持 Control+grave）。`n组合态按该键 → beam10 全量重算并替换候选 1/2 句（纠错编辑边并入本次重算）。`n留空 = 不开启全量重算（默认）。避免用字母/数字键（会抢占正常输入）。"
+  $tipMaxCand = "整句档参数（2026-12-15）：`n· 组句束宽 sent_beam（4-8，默认 4）：LLM beam 组句的每码位保留状态数——直通后整句唯一 LLM 成本。每键常规排序后还会后台自动做一次 beam10 全量精算（隐藏槽位、独立提示条，不改常规候选框）。`n字词模式无配置项：CE 固定 32 行/步、CE1-3 三步（CE1 免费），该项已退出配置面。"
+  $tipRebeam = "精算选重键（仅整句模式显示/生效；方案 llm_rerank/rebeam_key）：每键常规排序后后台自动 beam10 全量精算（纠错并入；独立提示条显示「计算中/精算句」，不占常规候选框）。`n就绪后按此键提交精算句；计算中按键不等待、下一键照常输入并取消旧任务。`n填单个字符（如反引号、分号）或 Rime 键名（如 grave / F9，支持 Control+grave）；默认反引号。`n显式清空 = 关闭自动精算与选重（环境变量 RIME_LLM_REBEAM=0 亦可关闭）。"
   $tipC2Tau = "第二句显示阈值（仅整句模式显示/生效；方案 sent_c2_tau）：`n第二句自身概率 p2 ≥ 阈值才显示为候选 2（否则只保留首选句）。`n范围 0-1，默认 0.01（1%）；0 = 恒显示第二句。`n低概率第二句多为束搜索边缘假设（首选句近满信时尤甚）。"
   $tipCores = "推理用的 CPU 线程数（默认 4）。范围 1~本机逻辑核（超出自动钳到逻辑核；建议不超过物理核）；`n点右边的『实测线程数』可实测本机 4~8 线程的最优值。"
   $tipBench = "线程数实测：加载本机模型实测 4~8 线程的推理延迟，给出推荐值`n（t_cand = 生产字词口径：20 个 3-token 候选 × CE2+CE3 两步，预填充不计、ctx 固定 0——上文长度不影响每行边际与步地板）`n取最优 × 1.05 以内最快的线程数，且不超过物理核）。`n本机不足 5 线程时不做实测，直接取最大线程数。`n约 30 秒；实测期间请勿打字（后台负载会让延迟失真）。"
@@ -1408,7 +1411,7 @@ function Run-InstallerGui {
   $script:tip.SetToolTip($txtCodePat, $tipCodePat)
   $helpCodePat = Add-Help $g2 $tipCodePat (Help-X $g2) 56
   # 第三行：全量重算键 + 第二句显示阈值（仅整句模式显示；字词档整行隐藏）
-  $lblRebeam = Add-Ctl "Label" "全量重算键:" $g2 14 88 84 20
+  $lblRebeam = Add-Ctl "Label" "精算选重键:" $g2 14 88 84 20
   $txtRebeam = Add-Ctl "TextBox" "" $g2 100 85 126 22
   $script:tip.SetToolTip($txtRebeam, $tipRebeam)
   $helpRebeam = Add-Help $g2 $tipRebeam 230 87

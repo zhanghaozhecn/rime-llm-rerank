@@ -169,8 +169,10 @@ local rs = _G.llm_rebeam_resolve_spec
 check("K1 配置键解析器已导出", type(rs) == "function")
 check("K1b config rebeam_key=';' → keycode 0x3b",
       rs and rs(mkcfg(";")) and rs(mkcfg(";")).keycode == 0x3b)
-check("K2 空串 = 关闭", rs and rs(mkcfg("")) == nil)
-check("K3 缺键 = 关闭", rs and rs(mkcfg(nil)) == nil)
+check("K2 显式空串 = 关闭", rs and rs(mkcfg("")) == nil)
+local kd = rs and rs(mkcfg(nil))
+check("K3 缺键 = 默认反引号 0x60", kd and kd.keycode == 0x60,
+      kd and tostring(kd.keycode))
 local kg = rs and rs(mkcfg("grave"))
 check("K4 键名 grave = 0x60", kg and kg.keycode == 0x60
       and kg.ctrl == false and kg.alt == false)
@@ -306,24 +308,24 @@ check("C8 输入不符不劫持", okinp == false, tostring(okinp))
 local okm0 = pkeys_commit("别的候选", nil, nil)
 check("C9 槽1 ≠ 快照首选不劫持", okm0 == false, tostring(okm0))
 
--- ③ rebeam pending：置位 → filter 消费（pending 清空 + W flags rb）
+-- ③ 2026-12-15：旧同步 pending 语义退役（全量精算改后台自动 + 隐藏槽位）
 _G.llm_rebeam_pending = true
 OUT = {}
 filter(mktrans({ mkc("只是", 0, 8), mkc("东西", 28, 36) }), mkenv(CODE, 36))
-check("R1 pending 被消费（清空）", _G.llm_rebeam_pending == nil,
-      tostring(_G.llm_rebeam_pending))
 local w = lastw()
-check("R2 W flags 含 rb", w and w.flags
-      and w.flags:find("rb", 1, true) ~= nil, w and tostring(w.flags))
-check("R3 rebeam 后 beam 仍出句", OUT[1] and OUT[1].text ~= "",
-      OUT[1] and OUT[1].text)
--- 未置位时无 rb
+check("R1 旧 pending 不再产生 rb 标记",
+      w and w.flags and w.flags:find("rb", 1, true) == nil,
+      w and tostring(w.flags))
+check("R2 旧 pending 不再被同步消费（由新云接口接管）",
+      _G.llm_rebeam_pending == true, tostring(_G.llm_rebeam_pending))
+_G.llm_rebeam_pending = nil
+check("R3 新云精算接口存在", type(llm.cloud_rebeam_submit) == "function"
+      and type(llm.cloud_rebeam_query) == "function"
+      and type(llm.cloud_rebeam_reset) == "function")
 OUT = {}
 filter(mktrans({ mkc("只是", 0, 8), mkc("东西", 28, 36) }), mkenv(CODE, 36))
-local w2 = lastw()
-check("R4 无 pending 时无 rb",
-      w2 and w2.flags and w2.flags:find("rb", 1, true) == nil,
-      w2 and tostring(w2.flags))
+check("R4 常规 beam 仍出句", OUT[1] and OUT[1].text ~= "",
+      OUT[1] and OUT[1].text)
 
 print(string.format("PASS=%d FAIL=%d", OK, FAIL))
 if FAIL > 0 then error("smoke failed") end
