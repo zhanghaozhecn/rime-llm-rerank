@@ -1,5 +1,16 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-15 精确化单字 tier 三档：-1 无读音证据不再当整读层（与源码同步）**——
+> - 根因：`single_char_exact_reading` 返回三态（1=整读 / 0=前缀 / -1=无证据）；
+>   旧逻辑把 -1 当 tier0（整读层）。1 码输入时真实汉字全是前缀层 tier1，
+>   表外/多音表未收字（如 `d` 的 屌/石/丼）返回 -1 → 全部插到最前。
+> - 修复：`single_char_tier_class()` 返回 0=整读 / 1=前缀 / 2=无读音证据；
+>   排序只把 0 提前为整读层，1/2 同层按引擎序混排；`p` 调试标签仅标 1；
+>   表路径（syll_chars）保持原判定，仅 fallback 三档化。
+> - `smoke_sent_rank.lua` 新增 E1/E2 回归（无 syll 表 fallback：-1 不顶前缀层前、
+>   整读仍最先）；`smoke_sent_rank` 11/11、`smoke_beam_filter` 28/28、
+>   `smoke_ce_bias`/`smoke_lua_filter` OK。
+>
 > **2026-12-15 修复整句模式 1 码 emoji 影子候选插到最前（与源码同步）**——
 > - 根因：`simplifier@emoji` 产出 ShadowCandidate（显示文本为 emoji 单码点，
 >   start/end 继承原词）。1 码输入真实汉字读音是 slice 前缀 → tier1；emoji

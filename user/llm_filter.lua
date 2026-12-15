@@ -1570,22 +1570,27 @@ local function ce_share_table()
     return tbl
 end
 
--- 单字整读层 fallback（2026-12-14 同步源码版）：syll_chars.tsv 缺失时
--- 用 beam 读音表判定（1=整读、0=读音与 slice 互为前缀 → tier1、-1=不判）。
-local function single_char_tier_penalty(syl, t, slice)
+-- 单字整读层判定（2026-12-15 精确化，同步源码版）：返回三档
+-- 0 = 整读（表命中 / fallback r==1）、1 = 前缀简拼/纠错（fallback r==0）、
+-- 2 = 无读音证据（fallback r==-1 或关闭）。排序只把 0 提前为整读层；
+-- 1/2 同层按引擎序混排（-1 不再被当整读层顶到最前）。
+local function single_char_tier_class(syl, t, slice)
     if syl then
         local _, key = syll_judge(syl, t, slice)
-        return not key
+        return key and 0 or 1
     end
     if _G.llm_exact_tier == false or _G.llm_tier_fallback == false
             or os.getenv("RIME_LLM_EXACT_TIER") == "0"
             or os.getenv("RIME_LLM_TIER_FALLBACK") == "0" then
-        return false
+        return 2
     end
     local mod = llm or _G.llm
-    if not (mod and mod.single_char_exact_reading) then return false end
+    if not (mod and mod.single_char_exact_reading) then return 2 end
     local okr, r = pcall(mod.single_char_exact_reading, t, slice)
-    return okr and r == 0
+    if not okr then return 2 end
+    if r == 1 then return 0 end
+    if r == 0 then return 1 end
+    return 2
 end
 
 -- 单字候选的读音先验修正（无表/非单字/简码/未命中 → 0）
@@ -2206,13 +2211,13 @@ return function(translation, env)
                                  .. "\t" .. (e2 - seg_start)]
                     end
                     local tier = 0
-                    if ench == 1 and s and e2 then
-                        local s0, e0 = s - seg_start, e2 - seg_start
-                        if s0 >= 0 and e0 > s0 and e0 <= #code then
-                            if single_char_tier_penalty(
-                                    syl, ev,
-                                    code:sub(s0 + 1, e0)) then
-                                tier = 1
+                    if ench == 1 then
+                        tier = 2
+                        if s and e2 then
+                            local s0, e0 = s - seg_start, e2 - seg_start
+                            if s0 >= 0 and e0 > s0 and e0 <= #code then
+                                tier = single_char_tier_class(
+                                    syl, ev, code:sub(s0 + 1, e0))
                             end
                         end
                     end
@@ -2357,8 +2362,10 @@ return function(translation, env)
                     table.sort(items, function(a, b)
                         if a.span ~= b.span then return a.span > b.span end
                         if a.comp ~= b.comp then return a.comp < b.comp end
-                        if a.one == 1 and b.one == 1 and a.tier ~= b.tier then
-                            return a.tier < b.tier
+                        if a.one == 1 and b.one == 1 then
+                            local ea = (a.tier == 0) and 1 or 0
+                            local eb = (b.tier == 0) and 1 or 0
+                            if ea ~= eb then return ea > eb end
                         end
                         -- 2026-12-14 用户令（多字候选之间不再让 beam 首选句优先）：
                         -- istop 只是「窄束早期剪枝后的第一名」，真词可能在前段就
@@ -2770,17 +2777,18 @@ return function(translation, env)
                         local s0 = s - (seg_start or 0)
                         local e0 = en - (seg_start or 0)
                         if s0 >= 0 and e0 <= #code and e0 > s0 then
-                            if single_char_tier_penalty(
-                                    syl, ev, code:sub(s0 + 1, e0)) then
+                            local tc = single_char_tier_class(
+                                syl, ev, code:sub(s0 + 1, e0))
+                            if tc ~= 0 then
                                 if not tier_map then tier_map = {} end
-                                tier_map[t] = 1
+                                tier_map[t] = tc   -- 1=前缀简拼 2=无读音证据
                             end
                         end
                     end
                 end
             end
         end
-        _G.llm_tier_map = tier_map   -- 冒烟/排障钩子：{ 前缀简拼字 = 1 }
+        _G.llm_tier_map = tier_map   -- 冒烟/排障钩子：{ 非整读字 = 1/2 }
     end
     local w_written = false
     -- 评分结果缓存已删除（2026-11-11 用户定案）：同 (上文+编码) 的复用在
@@ -3153,13 +3161,15 @@ return function(translation, env)
                           or (utf8.len(x.c.text) or #x.c.text)
                 x.comp = cand_is_completion(x.c) and 1 or 0
                 x.one = (utf8.len(ev) or #ev) == 1
-                x.tier = (x.one and tier_map and tier_map[x.c.text]) and 1 or 0
+                x.tier = (x.one and tier_map and tier_map[x.c.text]) or 0
             end
             table.sort(seq, function(a, b)
                 if a.span ~= b.span then return a.span > b.span end
                 if a.comp ~= b.comp then return a.comp < b.comp end
-                if a.one and b.one and a.tier ~= b.tier then
-                    return a.tier < b.tier
+                if a.one and b.one then
+                    local ea = (a.tier == 0) and 1 or 0
+                    local eb = (b.tier == 0) and 1 or 0
+                    if ea ~= eb then return ea > eb end
                 end
                 return a.i < b.i
             end)

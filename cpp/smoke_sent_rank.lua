@@ -35,10 +35,10 @@ local function simp_filters()
       return { get_string = function() return names[i] end }
     end }
 end
-local function mkenv(input, seg)
+local function mkenv(input, seg, sid)
   return {
     engine = {
-      schema = { schema_id = "luna_pinyin_simp", config = {
+      schema = { schema_id = sid or "luna_pinyin_simp", config = {
         get_bool = function(_, k)
           if k == "llm_rerank/enabled" then return true end
           if k == "llm_rerank/debug_fusion" then return true end
@@ -98,10 +98,10 @@ local function check(name, cond, detail)
     print("[FAIL] " .. name .. (detail and ("  " .. tostring(detail)) or ""))
   end
 end
-local function run(cands, input, seg, ctx)
+local function run(cands, input, seg, ctx, sid)
   OUT = {}
   CTX = ctx or ""
-  filter(mktrans(cands), mkenv(input, seg))
+  filter(mktrans(cands), mkenv(input, seg, sid))
   return OUT
 end
 local function order()
@@ -164,6 +164,34 @@ check("D1 emoji 影子不插到真身之前（🈶 在 有/要 之后）",
       pd["🈶"] and pd["有"] and pd["要"]
           and pd["🈶"] > pd["有"] and pd["🈶"] > pd["要"],
       order())
+
+-- E：1 码单字 tier 三档（2026-12-15 精确化）：-1 无读音证据不再当整读层，
+-- 与前缀层同层按引擎序混排；整读 r==1 仍最先。
+local orig_exact = llm.single_char_exact_reading
+llm.single_char_exact_reading = function(t, slice)
+  if t == "的" or t == "到" or t == "生" then return 0 end
+  if t == "神" then return 1 end
+  if t == "屌" or t == "石" then return -1 end
+  return orig_exact and orig_exact(t, slice) or -1
+end
+local function pos_of(seqout, t)
+  for i, c in ipairs(seqout) do if c.text == t then return i end end
+  return nil
+end
+local NOSYL = "tier_smoke_no_syll"   -- 无 syll_chars 表 → 走读音表 fallback
+run({ mkc("的", 0, 1), mkc("屌", 0, 1), mkc("到", 0, 1), mkc("石", 0, 1) },
+    "d", 1, nil, NOSYL)
+local p1, p2, p3, p4 = pos_of(OUT, "的"), pos_of(OUT, "屌"),
+                       pos_of(OUT, "到"), pos_of(OUT, "石")
+check("E1 -1 无读音证据不顶到前缀层前（引擎序 的,屌,到,石）",
+      p1 and p2 and p3 and p4 and p1 < p2 and p2 < p3 and p3 < p4,
+      order())
+run({ mkc("生", 0, 4), mkc("石", 0, 4), mkc("神", 0, 4) }, "shen", 4,
+    nil, NOSYL)
+local q1, q2, q3 = pos_of(OUT, "神"), pos_of(OUT, "生"), pos_of(OUT, "石")
+check("E2 整读(1)仍最先，前缀(0)/无证据(-1)同层引擎序",
+      q1 and q2 and q3 and q1 < q2 and q2 < q3, order())
+llm.single_char_exact_reading = orig_exact
 
 -- C：长句槽位 2sn + FREECE 同跑（全句路径前缀候选多）
 run({ mkc("今天", 0, 7), mkc("天气", 7, 13) }, "jintiantianqi", 13)
