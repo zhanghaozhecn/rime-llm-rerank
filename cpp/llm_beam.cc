@@ -361,6 +361,8 @@ int typo_bin(int t, int y) {
 struct TypoTable {
   float sub[26][26];  // −log P(typed|intended)，含 q_sub 与 (1−p) 归一化
   float trans[2];     // [0]=同手 [1]=跨手
+  float miss;         // 漏键（typed 少一字母）：−log P(typed|intended)
+  float extra;        // 多键（typed 多一字母）：−log P(typed|intended)
 };
 
 const TypoTable &typo_table() {
@@ -409,6 +411,13 @@ const TypoTable &typo_table() {
       const float x = p * qtr * bias;
       T.trans[(size_t)c] = x > 0.0f ? std::log(x) - 2.0f * l1p : kTypoInf;
     }
+    // 漏键 / 多键通道（2026-12-16）：与替换、换位并列的独立通道，默认开启。
+    // 概率分开标定（Sogou 真实拼音纠错对：删除 47% / 插入 28%，漏键比多键
+    // 常见）；与替换同口径的 −log P + (1−p) 归一化。设 0 关闭该通道。
+    const float pmiss = env_float("RIME_LLM_CORR_PMISS", 0.012f, 0.0f, 0.5f);
+    const float pextra = env_float("RIME_LLM_CORR_PEXTRA", 0.008f, 0.0f, 0.5f);
+    T.miss = pmiss > 0.0f ? std::log(pmiss) - std::log1p(-pmiss) : kTypoInf;
+    T.extra = pextra > 0.0f ? std::log(pextra) - std::log1p(-pextra) : kTypoInf;
     return T;
   }();
   return t;
@@ -1419,6 +1428,99 @@ bool Beam::RunLocked(const std::string &code,
         added++;
       }
     }
+    // ── 漏键 / 多键编辑边（2026-12-16，与源码版同构）──
+    // 只从**非法窗口**生成（与替换/换位同口径 skip_valid）；独立每位置 cap
+    //（RIME_LLM_CORR_MAXE_DI，默认 6，不挤占同长替换/换位边配额）。
+    //   漏键（少打一字母）：意图音节 = typed 窗口插入一字母（|syl| = L+1）
+    //     → 消费 typed[st,st+L)，end = st+L（≠ st+syl.size()）
+    //   多键（多打一字母）：意图音节 = typed 窗口删去一字母（|syl| = L−1）
+    //     → 消费 typed[st,st+L)，end = st+L
+    // 代价 = T.miss / T.extra（通道先验，不含按键距离）。
+    if (T.miss > -1e29f || T.extra > -1e29f) {
+      const int maxe_di = env_int("RIME_LLM_CORR_MAXE_DI", 6, 1, 32);
+      size_t miss_n = 0, extra_n = 0;
+      // 窗口能否被现有音节集完全切分（单/多音节）。漏键/多键会改变长度，
+      // 跨音节窗口（如 ni|tao → niao）若按单音节检查会漏判成非法，导致
+      // 干净输入被折叠成另一句；这里用整窗可切分判断，可切分即跳过。
+      auto can_seg = [&](const std::string &w) -> bool {
+        const int L = (int)w.size();
+        std::vector<char> ok((size_t)L + 1, 0);
+        ok[0] = 1;
+        for (int i = 0; i < L; i++) {
+          if (!ok[(size_t)i]) continue;
+          const int mx = (std::min)(s.max_syl, L - i);
+          for (int len = 2; len <= mx; len++)  // 单字母音节（a/e/o）不参与切分
+            if (s.syls.count(w.substr((size_t)i, (size_t)len)))
+              ok[(size_t)(i + len)] = 1;
+        }
+        return ok[(size_t)L] != 0;
+      };
+      for (int st = 0; st < n; st++) {
+        struct DiCand {
+          float cost;
+          std::string syl;
+          int end;
+          bool miss;
+        };
+        std::vector<DiCand> dc;
+        // 漏键：typed 窗口比意图音节少一字母
+        if (T.miss > -1e29f) {
+          const int maxL = (std::min)(s.max_syl - 1, n - st);
+          for (int L = 2; L <= maxL; L++) {
+            const std::string sub = code.substr((size_t)st, (size_t)L);
+            if (skip_valid && can_seg(sub)) continue;
+            for (int p = 0; p <= L; p++) {
+              std::string cand;
+              cand.reserve((size_t)L + 1);
+              cand.append(sub, 0, (size_t)p);
+              cand.push_back('a');
+              cand.append(sub, (size_t)p, (size_t)(L - p));
+              for (char c = 'a'; c <= 'z'; c++) {
+                cand[(size_t)p] = c;
+                if (s.syls.count(cand))
+                  dc.push_back({T.miss, cand, st + L, true});
+              }
+            }
+          }
+        }
+        // 多键：typed 窗口比意图音节多一字母
+        if (T.extra > -1e29f) {
+          const int maxL = (std::min)(s.max_syl + 1, n - st);
+          for (int L = 3; L <= maxL; L++) {
+            const std::string sub = code.substr((size_t)st, (size_t)L);
+            if (skip_valid && can_seg(sub)) continue;
+            for (int p = 0; p < L; p++) {
+              std::string cand = sub.substr(0, (size_t)p);
+              cand.append(sub, (size_t)(p + 1), (size_t)(L - p - 1));
+              if (s.syls.count(cand))
+                dc.push_back({T.extra, cand, st + L, false});
+            }
+          }
+        }
+        if (dc.empty()) continue;
+        std::sort(dc.begin(), dc.end(), [](const DiCand &a, const DiCand &b) {
+          if (a.cost != b.cost) return a.cost > b.cost;
+          if (a.end != b.end) return a.end < b.end;
+          return a.syl < b.syl;
+        });
+        int added = 0;
+        std::unordered_set<std::string> seen;
+        for (const auto &c : dc) {
+          if (added >= maxe_di) break;
+          if (!seen.insert(c.syl + '\x1f' + std::to_string(c.end)).second)
+            continue;
+          syl[(size_t)st].push_back({c.end, c.syl, 0, c.cost, true});
+          if (c.miss)
+            miss_n++;
+          else
+            extra_n++;
+          added++;
+        }
+      }
+      beam_log("corr_di: code='%s' miss_edges=%zu extra_edges=%zu",
+               code.c_str(), miss_n, extra_n);
+    }
+
     // 跨音节换位（2026-12-14 用户令：换位不分音节内外）：相邻两键打反且反的
     // 正是音节边界两端。此时前音节 = typed[st,p-1) + typed[p]、后音节 =
     // typed[p-1] + typed[p+1,e)——两个 typed 区间交错 → 改生成音节对边。
