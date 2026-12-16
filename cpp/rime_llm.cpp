@@ -3257,10 +3257,22 @@ static void cloud_hint_apply(HWND hwnd) {
   const int gap = S(4);
   const int cw = box_w - offset_x * 2;
   const int ch = box_h - offset_y * 2;
-  int cx = cf.best ? cf.best_rc.left : caret.left;
-  int cy = cf.best ? cf.best_rc.bottom + gap : caret.bottom + gap;
+  // 候选窗窗口矩形含分层窗四周阴影/边框外边距（与 Layout.cpp offsetX/offsetY
+  // 同口径）；扣掉后才是可见候选框，提示条与可见框左对齐并紧贴。
+  RECT cand_rc{};
+  bool have_cand = false;
+  if (cf.best) {
+    cand_rc.left = cf.best_rc.left + offset_x;
+    cand_rc.top = cf.best_rc.top + offset_y;
+    cand_rc.right = cf.best_rc.right - offset_x;
+    cand_rc.bottom = cf.best_rc.bottom - offset_y;
+    have_cand =
+        cand_rc.right > cand_rc.left && cand_rc.bottom > cand_rc.top;
+  }
+  int cx = have_cand ? cand_rc.left : caret.left;
+  int cy = have_cand ? cand_rc.bottom + gap : caret.bottom + gap;
   if (work.bottom > work.top && cy + ch > work.bottom) {
-    cy = (cf.best ? cf.best_rc.top : caret.top) - gap - ch;
+    cy = (have_cand ? cand_rc.top : caret.top) - gap - ch;
   }
   if (work.right > work.left && cx + cw > work.right) cx = work.right - cw;
   if (cx < work.left) cx = work.left;
