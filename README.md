@@ -1,5 +1,14 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-16 修复异步提示条不可见（`UpdateLayeredWindow` 传 NULL 尺寸）
+> （与源码 v2026.12.16-6 同步）**——
+> - v2026.12.16-5 样式统一时 `UpdateLayeredWindow` 传了 `pptDst/psize = NULL`：
+>   分层窗创建时表面 0x0，`SetWindowPos` 不改变分层表面 → ULW 返回 TRUE 但
+>   不绘制（提示条消失，后台精算与选重键仍正常）。现显式传
+>   `GetWindowRect` 的位置与 `(win_w, win_h)`，与候选窗 `_LayerUpdate` 口径一致。
+> - 验证：最小 Win32 探针复现（NULL 尺寸无像素、显式尺寸正常）；`smoke_cloud`
+>   14/14 通过；DLL `489f93b2`（6,179,840 B）；lua 未变 `dac9c016`。
+>
 > **2026-12-16 异步重算提示条样式与候选框统一（与源码 v2026.12.16-5 同步）**——
 > - 插件版 `rime_llm.dll` 独立提示条改为分层窗 + GDI+，读取 Rime 用户目录
 >   `build/weasel.yaml`（`RIME_LLM_WEASEL_STYLE_YAML` 可覆盖）的

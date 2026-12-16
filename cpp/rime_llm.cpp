@@ -3144,7 +3144,13 @@ static void cloud_hint_render(HWND hwnd,
   }
   BLENDFUNCTION bf{AC_SRC_OVER, 0, 0xFF, AC_SRC_ALPHA};
   POINT src{0, 0};
-  UpdateLayeredWindow(hwnd, screen, nullptr, nullptr, memdc, &src, 0, &bf,
+  // 必须显式传 dst/size：分层窗创建时表面 0x0，SetWindowPos 不改变分层表面，
+  // 传 NULL 会返回 TRUE 但什么也不显示（2026-12-16 实测）。
+  RECT wr{};
+  GetWindowRect(hwnd, &wr);
+  POINT dst{wr.left, wr.top};
+  SIZE sz{win_w, win_h};
+  UpdateLayeredWindow(hwnd, screen, &dst, &sz, memdc, &src, 0, &bf,
                       ULW_ALPHA);
   SelectObject(memdc, old);
   DeleteDC(memdc);
