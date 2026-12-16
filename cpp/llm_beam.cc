@@ -313,7 +313,8 @@ float env_float(const char *name, float def, float lo, float hi) {
 // 与 probe-scratch/typo/typo_model.py 同一模型：每字母 p 发生一次事件，
 // q_sub 替换（target→typed 邻键）/ 1−q_sub 换位；核 h/v/d/far 四档份额，
 // 同手 ×1 / 跨手 ×cross。边代价 = −log P(typed|intended)（nats，含
-// (1−p) 归一化）。只从**非法窗口**生成（窗口本身是合法音节不造边）。
+// (1−p) 归一化）。默认合法窗口也生成（合法窗边加 VALID_PEN 1 nat 惩罚，
+// VALIDWIN=1 退回只非法窗口）。
 constexpr float kTypoInf = -1e30f;
 
 struct TypoKeyCoord {
@@ -1358,13 +1359,19 @@ bool Beam::RunLocked(const std::string &code,
 
   // ── 纠错编辑边（2026-12-14 插件同步，源码 12-09 通道）──
   // 在选定的音节格上追加「打错一个字母」的边：邻键替换 / 相邻换位，
-  // 代价 = −log P(typed|intended)（与 typo_model.py 同模型）。只从**非法
-  // 窗口**生成（窗口本身是合法音节时不造边，避免短窗口毛刺）；每位置 cap。
+  // 代价 = −log P(typed|intended)（与 typo_model.py 同模型）。默认合法窗口
+  // 也造边（RIME_LLM_CORR_VALIDWIN=0，合法窗加 RIME_LLM_CORR_VALID_PEN=1
+  // nat 先验惩罚；=1 退回只非法窗口）；每位置 cap。
   // s.corr 由 bridge 在一次性重算时设置；code 必须纯字母。
   if (s.corr && is_letters_code(code)) {
     const TypoTable &T = typo_table();
     const int maxe = env_int("RIME_LLM_CORR_MAXE", 6, 1, 32);
-    const bool skip_valid = env_int("RIME_LLM_CORR_VALIDWIN", 1, 0, 1) != 0;
+    const bool skip_valid = env_int("RIME_LLM_CORR_VALIDWIN", 0, 0, 1) != 0;
+    // 合法窗口放开（2026-12-16）：VALIDWIN=0 时合法窗口也造边；这类窗口存在
+    // 「没打错」的解释（成本 0），纠错路径必须额外付 VALID_PEN nats 才允许
+    // 压过无错路径（越界/正确路径优先）。
+    const float valid_pen =
+        env_float("RIME_LLM_CORR_VALID_PEN", 1.0f, 0.0f, 20.0f);
     // 换位只发生在**异手**相邻键（同手两键连续按下不会反序——Grudin 1983 /
     // 搜狗 P11-2085 结论二；2026-12-14 用户令）。0 = 恢复同手换位。
     const bool trans_hand = env_int("RIME_LLM_CORR_TRANS_HAND", 1, 0, 1) != 0;
@@ -1379,7 +1386,9 @@ bool Beam::RunLocked(const std::string &code,
       const int maxL = std::min(s.max_syl, n - st);
       for (int L = 2; L <= maxL; L++) {
         std::string sub = code.substr((size_t)st, (size_t)L);
-        if (skip_valid && s.syls.count(sub)) continue;
+        const bool win_valid = s.syls.count(sub) != 0;
+        if (skip_valid && win_valid) continue;
+        const float adj = win_valid ? valid_pen : 0.0f;
         // 邻键替换（窗口内单字母）
         for (int k = 0; k < L; k++) {
           const char orig = sub[(size_t)k];
@@ -1390,7 +1399,7 @@ bool Beam::RunLocked(const std::string &code,
             const float c = T.sub[ti][yi];
             if (c <= -1e29f) continue;   // 该档权重 0（如 H2 的垂直/对角）
             sub[(size_t)k] = (char)('a' + yi);
-            if (s.syls.count(sub)) cands.push_back({c, sub});
+            if (s.syls.count(sub)) cands.push_back({c - adj, sub});
             sub[(size_t)k] = orig;
           }
         }
@@ -1405,7 +1414,7 @@ bool Beam::RunLocked(const std::string &code,
           std::swap(sub[(size_t)k], sub[(size_t)k + 1]);
           if (s.syls.count(sub)) {
             const float tc = T.trans[cross ? 1 : 0];
-            if (tc > -1e29f) cands.push_back({tc, sub});
+            if (tc > -1e29f) cands.push_back({tc - adj, sub});
           }
           std::swap(sub[(size_t)k], sub[(size_t)k + 1]);
         }
@@ -1429,7 +1438,7 @@ bool Beam::RunLocked(const std::string &code,
       }
     }
     // ── 漏键 / 多键编辑边（2026-12-16，与源码版同构）──
-    // 只从**非法窗口**生成（与替换/换位同口径 skip_valid）；独立每位置 cap
+    // 默认合法窗口也生成（VALIDWIN=0，合法窗加 VALID_PEN）；VALIDWIN=1 只非法窗口；独立每位置 cap
     //（RIME_LLM_CORR_MAXE_DI，默认 6，不挤占同长替换/换位边配额）。
     //   漏键（少打一字母）：意图音节 = typed 窗口插入一字母（|syl| = L+1）
     //     → 消费 typed[st,st+L)，end = st+L（≠ st+syl.size()）
@@ -1468,7 +1477,9 @@ bool Beam::RunLocked(const std::string &code,
           const int maxL = (std::min)(s.max_syl - 1, n - st);
           for (int L = 2; L <= maxL; L++) {
             const std::string sub = code.substr((size_t)st, (size_t)L);
-            if (skip_valid && can_seg(sub)) continue;
+            const bool win_valid = can_seg(sub);
+            if (skip_valid && win_valid) continue;
+            const float adj = win_valid ? valid_pen : 0.0f;
             for (int p = 0; p <= L; p++) {
               std::string cand;
               cand.reserve((size_t)L + 1);
@@ -1478,7 +1489,7 @@ bool Beam::RunLocked(const std::string &code,
               for (char c = 'a'; c <= 'z'; c++) {
                 cand[(size_t)p] = c;
                 if (s.syls.count(cand))
-                  dc.push_back({T.miss, cand, st + L, true});
+                  dc.push_back({T.miss - adj, cand, st + L, true});
               }
             }
           }
@@ -1488,12 +1499,14 @@ bool Beam::RunLocked(const std::string &code,
           const int maxL = (std::min)(s.max_syl + 1, n - st);
           for (int L = 3; L <= maxL; L++) {
             const std::string sub = code.substr((size_t)st, (size_t)L);
-            if (skip_valid && can_seg(sub)) continue;
+            const bool win_valid = can_seg(sub);
+            if (skip_valid && win_valid) continue;
+            const float adj = win_valid ? valid_pen : 0.0f;
             for (int p = 0; p < L; p++) {
               std::string cand = sub.substr(0, (size_t)p);
               cand.append(sub, (size_t)(p + 1), (size_t)(L - p - 1));
               if (s.syls.count(cand))
-                dc.push_back({T.extra, cand, st + L, false});
+                dc.push_back({T.extra - adj, cand, st + L, false});
             }
           }
         }
@@ -1546,12 +1559,15 @@ bool Beam::RunLocked(const std::string &code,
           b.push_back(x);
           b.append(code, (size_t)(p + 1), (size_t)(e - p - 1));
           if (!s.syls.count(a) || !s.syls.count(b)) continue;
-          if (skip_valid) {
+          bool clean_pair = false;
+          if (skip_valid || valid_pen > 0.0f) {
             const std::string a0 = code.substr((size_t)st, (size_t)la);
             const std::string b0 = code.substr((size_t)p, (size_t)lb);
-            if (s.syls.count(a0) && s.syls.count(b0)) continue;
+            clean_pair = s.syls.count(a0) && s.syls.count(b0);
+            if (skip_valid && clean_pair) continue;
           }
-          pair_edges[(size_t)st].push_back({e, a, b, tc});
+          pair_edges[(size_t)st].push_back(
+              {e, a, b, tc - (clean_pair ? valid_pen : 0.0f)});
           pair_n++;
         }
       }
