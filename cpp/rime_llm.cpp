@@ -40,6 +40,11 @@ extern "C" {
 #include <algorithm>
 #include <regex>
 #include <unordered_map>
+#include <fstream>
+#include <cwctype>
+
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
 
 // N-gram 组句器（2026-11-23 整句模式第②段；算法 = 研究库
 // eval/tools/sentence_gen_gram.py 的生产移植）
@@ -2635,7 +2640,13 @@ static const double g_cloud_deadline_ms = [] {
   return (v >= 50.0 && v <= 5000.0) ? v : 700.0;
 }();
 
-// ── 独立提示条（GDI 分层小窗，专用消息线程）────────────────────────────
+// ── 独立提示条（分层小窗，样式复用 weasel.yaml 候选窗样式）──────────────
+// 2026-12-16 用户令：提示条此前用系统 infobk 配色/消息字体，与候选框风格
+// 相差太大。现读取 Rime 用户目录 build/weasel.yaml（与候选窗同一份配置：
+// style/ 布局与配色方案 preset_color_schemes/<color_scheme>），按候选窗
+// 同口径绘制（背景/边框/圆角/阴影/字体/文字色/内边距），任何 weasel 样式
+// 修改都会随下一次提示条刷新生效。方案色格式默认 ABGR（与 librime 同）。
+static std::string g_weasel_style_dir;
 static std::wstring cloud_u8_to_w(const std::string &s) {
   if (s.empty()) return std::wstring();
   int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
@@ -2645,6 +2656,280 @@ static std::wstring cloud_u8_to_w(const std::string &s) {
   return w;
 }
 
+struct CloudHintStyle {
+  int back_color = 0xffeceeee;   // 内部格式 AABBGGRR（同 UIStyle）
+  int border_color = 0xffe0e0e0;
+  int text_color = 0xff000000;
+  int shadow_color = 0;
+  int border = 3;
+  int margin_x = 12;
+  int margin_y = 12;
+  int round_corner = 4;
+  int shadow_radius = 0;
+  int shadow_offset_x = 4;
+  int shadow_offset_y = 4;
+  int min_width = 0;
+  int min_height = 0;
+  int font_point = 14;
+  std::wstring font_face = L"Microsoft YaHei";
+};
+
+static std::string cloud_hint_trim(const std::string &s) {
+  size_t a = 0, b = s.size();
+  while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) ++a;
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) --b;
+  return s.substr(a, b - a);
+}
+static std::string cloud_hint_unquote(std::string s) {
+  if (s.size() >= 2 &&
+      ((s.front() == '"' && s.back() == '"') ||
+       (s.front() == '\'' && s.back() == '\'')))
+    s = s.substr(1, s.size() - 2);
+  return s;
+}
+// 颜色字符串 → 内部 AABBGGRR（对应 _RimeGetColor 的默认 abgr 口径）
+static int cloud_hint_parse_color(const std::string &raw,
+                                  int fmt_kind,  // 0=abgr 1=argb 2=rgba
+                                  int fallback) {
+  std::string s = cloud_hint_unquote(cloud_hint_trim(raw));
+  size_t start = 0;
+  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    start = 2;
+  else if (!s.empty() && s[0] == '#')
+    start = 1;
+  else
+    return fallback;
+  std::string hex = s.substr(start);
+  if (hex.size() == 3 || hex.size() == 4) {
+    std::string exp;
+    for (char c : hex) {
+      exp.push_back(c);
+      exp.push_back(c);
+    }
+    hex = exp;
+  }
+  if (hex.size() != 6 && hex.size() != 8) return fallback;
+  for (char c : hex) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+          (c >= 'A' && c <= 'F')))
+      return fallback;
+  }
+  unsigned long v = 0;
+  try {
+    v = std::stoul(hex, nullptr, 16);
+  } catch (...) {
+    return fallback;
+  }
+  if (hex.size() == 6) {
+    if (fmt_kind != 2)
+      v |= 0xff000000UL;
+    else
+      v = ((v << 8) | 0xffUL) & 0xffffffffUL;
+  } else {
+    v &= 0xffffffffUL;
+  }
+  if (fmt_kind == 1) {  // argb -> abgr 交换 R/B
+    v = (v & 0xff00ff00UL) | ((v & 0x00ff0000UL) >> 16) |
+        ((v & 0x000000ffUL) << 16);
+  } else if (fmt_kind == 2) {  // rgba -> abgr
+    unsigned long a = v & 0xff, b = (v >> 8) & 0xff, g = (v >> 16) & 0xff,
+                  r = (v >> 24) & 0xff;
+    v = (a << 24) | (b << 16) | (g << 8) | r;
+  }
+  return (int)v;
+}
+
+static bool cloud_hint_parse_style_yaml(const std::string &path,
+                                        CloudHintStyle &out) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  std::unordered_map<std::string, std::string> kv;
+  std::vector<std::pair<int, std::string>> stack;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    size_t hash = line.find('#');
+    if (hash != std::string::npos) line = line.substr(0, hash);
+    size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    if (i >= line.size()) continue;
+    int indent = (int)i;
+    std::string body = line.substr(i);
+    size_t colon = body.find(':');
+    if (colon == std::string::npos) continue;
+    std::string key = cloud_hint_unquote(cloud_hint_trim(body.substr(0, colon)));
+    std::string val = cloud_hint_trim(body.substr(colon + 1));
+    if (key.empty()) continue;
+    while (!stack.empty() && indent <= stack.back().first) stack.pop_back();
+    std::string p;
+    for (const auto &e : stack) p += e.second + "/";
+    p += key;
+    if (val.empty()) {
+      stack.push_back({indent, key});
+    } else {
+      kv[p] = cloud_hint_unquote(val);
+    }
+  }
+  auto get_str = [&](const char *k, const std::string &def) -> std::string {
+    auto it = kv.find(k);
+    return it == kv.end() ? def : it->second;
+  };
+  auto get_int = [&](const char *k, int def) -> int {
+    auto it = kv.find(k);
+    if (it == kv.end()) return def;
+    try {
+      return std::stoi(it->second);
+    } catch (...) {
+      return def;
+    }
+  };
+  CloudHintStyle s;
+  s.font_face = cloud_u8_to_w(get_str("style/font_face", "Microsoft YaHei"));
+  s.font_point = get_int("style/font_point", 14);
+  s.margin_x = get_int("style/layout/margin_x", 12);
+  s.margin_y = get_int("style/layout/margin_y", 12);
+  s.border = get_int("style/layout/border",
+                     get_int("style/layout/border_width", 3));
+  s.round_corner = get_int("style/layout/corner_radius",
+                           get_int("style/layout/round_corner", 4));
+  s.shadow_radius = get_int("style/layout/shadow_radius", 0);
+  s.shadow_offset_x = get_int("style/layout/shadow_offset_x", 4);
+  s.shadow_offset_y = get_int("style/layout/shadow_offset_y", 4);
+  s.min_width = get_int("style/layout/min_width", 0);
+  s.min_height = get_int("style/layout/min_height", 0);
+  std::string scheme = get_str("style/color_scheme", "aqua");
+  std::string scheme_path = "preset_color_schemes/" + scheme + "/";
+  auto sch = [&](const char *k, const std::string &def = "") -> std::string {
+    return get_str((scheme_path + k).c_str(), def);
+  };
+  int fmt_kind = 0;
+  {
+    std::string f = sch("color_format", "abgr");
+    if (f == "argb") fmt_kind = 1;
+    else if (f == "rgba") fmt_kind = 2;
+  }
+  auto col = [&](const char *k, int fallback) -> int {
+    auto it = kv.find(scheme_path + k);
+    if (it == kv.end()) return fallback;
+    return cloud_hint_parse_color(it->second, fmt_kind, fallback);
+  };
+  s.text_color = col("text_color", 0xff000000);
+  s.back_color = col("back_color", 0xffffffff);
+  s.text_color = col("candidate_text_color", s.text_color);
+  s.border_color = col("border_color", s.text_color);
+  s.shadow_color = col("shadow_color", 0);
+  out = s;
+  return true;
+}
+
+static std::mutex g_hint_style_mu;
+static CloudHintStyle g_hint_style;
+static long long g_hint_style_stamp = -1;
+static std::string g_hint_style_loaded_path;
+static void cloud_hint_reload_style_if_changed() {
+  std::string path;
+  const char *env = getenv("RIME_LLM_WEASEL_STYLE_YAML");
+  if (env && *env) {
+    path = env;
+  } else {
+    std::string dir = g_weasel_style_dir;
+    if (dir.empty()) {
+      const char *ad = getenv("APPDATA");
+      if (ad && *ad) dir = std::string(ad) + "\\Rime";
+    }
+    if (dir.empty()) return;
+    std::string p1 = dir + "\\build\\weasel.yaml";
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExA(p1.c_str(), GetFileExInfoStandard, &fad))
+      path = p1;
+    else
+      path = dir + "\\weasel.yaml";
+  }
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fad)) return;
+  long long stamp =
+      ((long long)fad.ftLastWriteTime.dwHighDateTime << 32) |
+      (long long)fad.ftLastWriteTime.dwLowDateTime;
+  stamp ^= ((long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+  {
+    std::lock_guard<std::mutex> lk(g_hint_style_mu);
+    if (path == g_hint_style_loaded_path && stamp == g_hint_style_stamp)
+      return;
+    CloudHintStyle parsed;
+    if (!cloud_hint_parse_style_yaml(path, parsed)) return;
+    g_hint_style = parsed;
+    g_hint_style_stamp = stamp;
+    g_hint_style_loaded_path = path;
+  }
+}
+static CloudHintStyle cloud_hint_style_snapshot() {
+  std::lock_guard<std::mutex> lk(g_hint_style_mu);
+  return g_hint_style;
+}
+
+static inline bool cloud_hint_color_transparent(int c) {
+  return (c & 0xff000000) == 0;
+}
+static inline Gdiplus::Color cloud_hint_gdi_color(int c) {
+  return Gdiplus::Color::MakeARGB(
+      (BYTE)((c >> 24) & 0xff), (BYTE)(c & 0xff), (BYTE)((c >> 8) & 0xff),
+      (BYTE)((c >> 16) & 0xff));
+}
+static std::wstring cloud_hint_trim_w(const std::wstring &s) {
+  size_t a = 0, b = s.size();
+  while (a < b && iswspace(s[a])) ++a;
+  while (b > a && iswspace(s[b - 1])) --b;
+  return s.substr(a, b - a);
+}
+static std::wstring cloud_hint_lower_w(std::wstring s) {
+  for (auto &ch : s) ch = (wchar_t)towlower(ch);
+  return s;
+}
+static Gdiplus::Font *cloud_hint_build_font(const std::wstring &spec,
+                                            int font_point,
+                                            int dpi) {
+  int px = (int)std::ceil((double)(font_point > 0 ? font_point : 12) * dpi /
+                          72.0);
+  if (px < 8) px = 8;
+  size_t pos = 0;
+  while (pos <= spec.size()) {
+    size_t comma = spec.find(L',', pos);
+    std::wstring item = spec.substr(
+        pos, comma == std::wstring::npos ? std::wstring::npos : comma - pos);
+    pos = (comma == std::wstring::npos) ? spec.size() + 1 : comma + 1;
+    size_t colon = item.find(L':');
+    std::wstring name = cloud_hint_trim_w(item.substr(0, colon));
+    bool bold = false, italic = false;
+    if (colon != std::wstring::npos) {
+      std::wstring suffix = cloud_hint_lower_w(item.substr(colon + 1));
+      size_t p2 = 0;
+      while (p2 <= suffix.size()) {
+        size_t c2 = suffix.find(L':', p2);
+        std::wstring tok = cloud_hint_lower_w(cloud_hint_trim_w(suffix.substr(
+            p2, c2 == std::wstring::npos ? std::wstring::npos : c2 - p2)));
+        p2 = (c2 == std::wstring::npos) ? suffix.size() + 1 : c2 + 1;
+        if (tok == L"bold" || tok == L"heavy" || tok == L"black" ||
+            tok == L"demi_bold" || tok == L"semi_bold" ||
+            tok == L"extra_bold" || tok == L"ultra_bold" || tok == L"medium")
+          bold = true;
+        if (tok == L"italic" || tok == L"oblique") italic = true;
+      }
+    }
+    if (name.empty()) continue;
+    Gdiplus::FontFamily ff(name.c_str());
+    if (ff.GetLastStatus() != Gdiplus::Ok) continue;
+    INT style = (bold ? Gdiplus::FontStyleBold : 0) |
+                (italic ? Gdiplus::FontStyleItalic : 0);
+    Gdiplus::Font *f = new Gdiplus::Font(
+        &ff, (Gdiplus::REAL)px, style, Gdiplus::UnitPixel);
+    if (f && f->GetLastStatus() == Gdiplus::Ok) return f;
+    delete f;
+  }
+  const Gdiplus::FontFamily *generic = Gdiplus::FontFamily::GenericSansSerif();
+  return new Gdiplus::Font(generic, (Gdiplus::REAL)px,
+                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+}
+
 struct CloudHintState {
   std::mutex mu;
   std::condition_variable cv;
@@ -2652,7 +2937,6 @@ struct CloudHintState {
   bool visible = false;
   HWND fg = nullptr;
   HWND hwnd = nullptr;
-  HFONT font = nullptr;
   bool started = false;
 };
 static CloudHintState &cloud_hint() {
@@ -2660,48 +2944,17 @@ static CloudHintState &cloud_hint() {
   return *st;
 }
 
-static HFONT cloud_hint_font(HWND hwnd) {
-  CloudHintState &st = cloud_hint();
-  if (st.font) return st.font;
-  int h = -12;
-  NONCLIENTMETRICSW ncm{sizeof(NONCLIENTMETRICSW)};
-  if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
-    h = ncm.lfMessageFont.lfHeight;
-  st.font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                        DEFAULT_PITCH | FF_DONTCARE, nullptr);
-  return st.font;
-}
-
-static void cloud_hint_paint(HWND hwnd, HDC hdc) {
-  std::wstring text;
-  {
-    std::lock_guard<std::mutex> lk(cloud_hint().mu);
-    text = cloud_hint().text;
-  }
-  RECT rc{};
-  GetClientRect(hwnd, &rc);
-  HBRUSH bg = CreateSolidBrush(GetSysColor(COLOR_INFOBK));
-  FillRect(hdc, &rc, bg);
-  DeleteObject(bg);
-  HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DSHADOW));
-  HPEN old_pen = (HPEN)SelectObject(hdc, pen);
-  HBRUSH old_bsh = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
-  Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
-  SelectObject(hdc, old_bsh);
-  SelectObject(hdc, old_pen);
-  DeleteObject(pen);
-  HFONT font = cloud_hint_font(hwnd);
-  HFONT old = (HFONT)SelectObject(hdc, font);
-  SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, GetSysColor(COLOR_INFOTEXT));
-  RECT tr = rc;
-  tr.left += 10;
-  tr.right -= 10;
-  DrawTextW(hdc, text.c_str(), (int)text.size(), &tr,
-            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
-  SelectObject(hdc, old);
+// 窗口线程独占的渲染缓存（只在 cloud_hint_apply 中访问）
+struct CloudHintRenderCache {
+  Gdiplus::Font *font = nullptr;
+  std::wstring font_face;
+  int font_point = 0;
+  int font_dpi = 0;
+  bool gdiplus_ok = false;
+};
+static CloudHintRenderCache &cloud_hint_cache() {
+  static CloudHintRenderCache *c = new CloudHintRenderCache();
+  return *c;
 }
 
 struct CloudCandFind {
@@ -2737,6 +2990,168 @@ static BOOL CALLBACK cloud_enum_cand(HWND h, LPARAM lp) {
   return TRUE;
 }
 
+static void cloud_hint_measure(Gdiplus::Font *font,
+                               const std::wstring &text,
+                               int *w,
+                               int *h) {
+  Gdiplus::Bitmap bmp(1, 1, PixelFormat32bppPARGB);
+  Gdiplus::Graphics g(&bmp);
+  Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
+  fmt.SetFormatFlags(fmt.GetFormatFlags() | Gdiplus::StringFormatFlagsNoWrap |
+                     Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+  Gdiplus::RectF box;
+  g.MeasureString(text.c_str(), (INT)text.size(), font, Gdiplus::PointF(0, 0),
+                  &fmt, &box);
+  *w = (int)std::ceil(box.Width);
+  *h = (int)std::ceil(box.Height);
+}
+
+struct CloudRect {
+  int left = 0, top = 0, right = 0, bottom = 0;
+  int Width() const { return right - left; }
+  int Height() const { return bottom - top; }
+  CloudRect() = default;
+  CloudRect(int l, int t, int r, int b) : left(l), top(t), right(r), bottom(b) {}
+};
+
+static void cloud_hint_round_path(Gdiplus::GraphicsPath &p,
+                                  const CloudRect &rc,
+                                  int rad) {
+  int w = rc.Width(), h = rc.Height();
+  if (rad > w / 2) rad = w / 2;
+  if (rad > h / 2) rad = h / 2;
+  if (rad <= 0) {
+    p.AddRectangle(Gdiplus::Rect(rc.left, rc.top, w, h));
+    return;
+  }
+  const Gdiplus::REAL d = (Gdiplus::REAL)(rad * 2);
+  p.AddArc((Gdiplus::REAL)rc.left, (Gdiplus::REAL)rc.top, d, d, 180, 90);
+  p.AddArc((Gdiplus::REAL)(rc.right - rad * 2), (Gdiplus::REAL)rc.top, d, d,
+           270, 90);
+  p.AddArc((Gdiplus::REAL)(rc.right - rad * 2),
+           (Gdiplus::REAL)(rc.bottom - rad * 2), d, d, 0, 90);
+  p.AddArc((Gdiplus::REAL)rc.left, (Gdiplus::REAL)(rc.bottom - rad * 2), d, d,
+           90, 90);
+  p.CloseFigure();
+}
+
+static void cloud_hint_render(HWND hwnd,
+                              const std::wstring &text,
+                              const CloudHintStyle &style,
+                              int dpi,
+                              int win_w,
+                              int win_h,
+                              int offset_x,
+                              int offset_y,
+                              const CloudRect &content_rc) {
+  HDC screen = ::GetDC(nullptr);
+  if (!screen) return;
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = win_w;
+  bmi.bmiHeader.biHeight = -win_h;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+  void *bits = nullptr;
+  HBITMAP hbmp =
+      CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!hbmp || !bits) {
+    if (hbmp) DeleteObject(hbmp);
+    ::ReleaseDC(nullptr, screen);
+    return;
+  }
+  memset(bits, 0, (size_t)win_w * win_h * 4);
+  HDC memdc = CreateCompatibleDC(screen);
+  HGDIOBJ old = SelectObject(memdc, hbmp);
+  CloudHintRenderCache &cache = cloud_hint_cache();
+  {
+    Gdiplus::Bitmap bmp(win_w, win_h, win_w * 4, PixelFormat32bppPARGB,
+                        (BYTE *)bits);
+    Gdiplus::Graphics g(&bmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+    g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+    g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
+    const double scale = dpi / 96.0;
+    auto S = [&](int v) { return (int)std::lround((double)v * scale); };
+    const int radius = std::max(0, S(style.round_corner));
+    const int border = std::max(0, S(style.border));
+    const int blur_rad = std::max(0, S(style.shadow_radius));
+    // 阴影（开启 shadow_radius/shadow_color 时；内窗以柔和外扩近似高斯模糊）
+    if (blur_rad > 0 && !cloud_hint_color_transparent(style.shadow_color)) {
+      const int ox = S(style.shadow_offset_x);
+      const int oy = S(style.shadow_offset_y);
+      const int alpha = (int)((style.shadow_color >> 24) & 0xff);
+      const BYTE r = (BYTE)(style.shadow_color & 0xff);
+      const BYTE gg = (BYTE)((style.shadow_color >> 8) & 0xff);
+      const BYTE b = (BYTE)((style.shadow_color >> 16) & 0xff);
+      for (int pass = 0; pass < 2; ++pass) {
+        int grow = pass == 0 ? blur_rad : blur_rad / 2;
+        int a = pass == 0 ? alpha / 3 : alpha / 2;
+        CloudRect sr(offset_x + ox - grow, offset_y + oy - grow,
+                     content_rc.right + ox + grow,
+                     content_rc.bottom + oy + grow);
+        Gdiplus::GraphicsPath spath;
+        cloud_hint_round_path(spath, sr, radius + grow / 2);
+        Gdiplus::SolidBrush sbrush(Gdiplus::Color::MakeARGB((BYTE)a, r, gg, b));
+        g.FillPath(&sbrush, &spath);
+      }
+      CloudRect sr(offset_x + ox, offset_y + oy, content_rc.right + ox,
+                   content_rc.bottom + oy);
+      Gdiplus::GraphicsPath spath;
+      cloud_hint_round_path(spath, sr, radius);
+      Gdiplus::SolidBrush sbrush(Gdiplus::Color::MakeARGB((BYTE)alpha, r, gg, b));
+      g.FillPath(&sbrush, &spath);
+    }
+    // 背景 + 边框（与候选窗同款：圆角背景 + border 宽度描边）
+    {
+      Gdiplus::GraphicsPath path;
+      cloud_hint_round_path(path, content_rc, radius);
+      if (!cloud_hint_color_transparent(style.back_color)) {
+        Gdiplus::SolidBrush bg(cloud_hint_gdi_color(style.back_color));
+        g.FillPath(&bg, &path);
+      }
+      if (border > 0 && !cloud_hint_color_transparent(style.border_color)) {
+        Gdiplus::Pen pen(cloud_hint_gdi_color(style.border_color),
+                         (Gdiplus::REAL)border);
+        g.DrawPath(&pen, &path);
+      }
+    }
+    // 文本
+    if (cache.font) {
+      const int margin_x = std::max(0, S(std::abs(style.margin_x)));
+      const int margin_y = std::max(0, S(std::abs(style.margin_y)));
+      Gdiplus::RectF tr((Gdiplus::REAL)(content_rc.left + margin_x),
+                        (Gdiplus::REAL)(content_rc.top + margin_y),
+                        (Gdiplus::REAL)std::max(0, content_rc.Width() -
+                                                       margin_x * 2),
+                        (Gdiplus::REAL)std::max(0, content_rc.Height() -
+                                                       margin_y * 2));
+      Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
+      fmt.SetFormatFlags(fmt.GetFormatFlags() |
+                         Gdiplus::StringFormatFlagsNoWrap |
+                         Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+      fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+      fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+      fmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+      int tc = style.text_color;
+      if (cloud_hint_color_transparent(tc)) tc = 0xff000000;
+      Gdiplus::SolidBrush brush(cloud_hint_gdi_color(tc));
+      g.DrawString(text.c_str(), (INT)text.size(), cache.font, tr, &fmt,
+                   &brush);
+    }
+  }
+  BLENDFUNCTION bf{AC_SRC_OVER, 0, 0xFF, AC_SRC_ALPHA};
+  POINT src{0, 0};
+  UpdateLayeredWindow(hwnd, screen, nullptr, nullptr, memdc, &src, 0, &bf,
+                      ULW_ALPHA);
+  SelectObject(memdc, old);
+  DeleteDC(memdc);
+  DeleteObject(hbmp);
+  ::ReleaseDC(nullptr, screen);
+}
+
 static void cloud_hint_apply(HWND hwnd) {
   CloudHintState &st = cloud_hint();
   std::wstring text;
@@ -2752,6 +3167,7 @@ static void cloud_hint_apply(HWND hwnd) {
     ShowWindow(hwnd, SW_HIDE);
     return;
   }
+  CloudHintStyle style = cloud_hint_style_snapshot();
   RECT caret{};
   DWORD pid = 0;
   DWORD tid = fg ? GetWindowThreadProcessId(fg, &pid) : 0;
@@ -2775,42 +3191,80 @@ static void cloud_hint_apply(HWND hwnd) {
   cf.best_dist = 0x7fffffff;
   if (tid) EnumWindows(&cloud_enum_cand, (LPARAM)&cf);
 
-  HDC hdc = GetDC(hwnd);
-  HFONT old = (HFONT)SelectObject(hdc, cloud_hint_font(hwnd));
-  RECT calc{0, 0, 0, 0};
-  DrawTextW(hdc, text.c_str(), (int)text.size(), &calc,
-            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-  TEXTMETRICW tm{};
-  GetTextMetricsW(hdc, &tm);
-  SelectObject(hdc, old);
-  ReleaseDC(hwnd, hdc);
-
-  const int pad_x = 10, pad_y = 5, max_w = 520;
-  int width = (int)(calc.right - calc.left) + pad_x * 2;
-  if (width > max_w) width = max_w;
-  if (width < 60) width = 60;
-  int height = tm.tmHeight + pad_y * 2;
-
   RECT work{};
   RECT ref = cf.best ? cf.best_rc : caret;
   HMONITOR mon = MonitorFromRect(&ref, MONITOR_DEFAULTTONEAREST);
+  int dpi = 96;
   if (mon) {
     MONITORINFO mi{sizeof(MONITORINFO)};
     if (GetMonitorInfoW(mon, &mi)) work = mi.rcWork;
   }
-  int x = cf.best ? cf.best_rc.left : caret.left;
-  int y = cf.best ? cf.best_rc.bottom + 4 : caret.bottom + 4;
-  if (work.bottom > work.top && y + height > work.bottom) {
-    y = (cf.best ? cf.best_rc.top : caret.top) - height - 4;
+  {
+    UINT d = hwnd ? GetDpiForWindow(hwnd) : 0;
+    if (d > 0) dpi = (int)d;
   }
-  if (work.right > work.left && x + width > work.right)
-    x = work.right - width;
-  if (work.left && x < work.left) x = work.left;
-  if (y < work.top) y = work.top;
-  SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height,
+  CloudHintRenderCache &cache = cloud_hint_cache();
+  if (!cache.font || cache.font_face != style.font_face ||
+      cache.font_point != style.font_point || cache.font_dpi != dpi) {
+    if (cache.font) delete cache.font;
+    cache.font = cloud_hint_build_font(style.font_face, style.font_point, dpi);
+    cache.font_face = style.font_face;
+    cache.font_point = style.font_point;
+    cache.font_dpi = dpi;
+  }
+  const double scale = dpi / 96.0;
+  auto S = [&](int v) { return (int)std::lround((double)v * scale); };
+  const int margin_x = std::max(1, S(std::abs(style.margin_x)));
+  const int margin_y = std::max(1, S(std::abs(style.margin_y)));
+  const int border = std::max(0, S(style.border));
+  const int shadow_radius = std::max(0, S(style.shadow_radius));
+  const int shadow_ox = S(style.shadow_offset_x);
+  const int shadow_oy = S(style.shadow_offset_y);
+  int offset_x = 0, offset_y = 0;
+  if (shadow_radius != 0) {
+    offset_x = std::abs(shadow_ox) + shadow_radius * 2;
+    offset_y = std::abs(shadow_oy) + shadow_radius * 2;
+    if (shadow_ox != 0 || shadow_oy != 0) {
+      offset_x -= shadow_radius / 2;
+      offset_y -= shadow_radius / 2;
+    }
+  }
+  offset_x += border * 2;
+  offset_y += border * 2;
+  int tw = 0, th = 0;
+  if (cache.font) cloud_hint_measure(cache.font, text, &tw, &th);
+  const int max_w = (int)std::lround(520.0 * scale);
+  if (tw + margin_x * 2 > max_w) tw = std::max(0, max_w - margin_x * 2);
+  if (th <= 0)
+    th = (int)std::ceil((double)(style.font_point > 0 ? style.font_point : 12) *
+                        dpi / 72.0);
+  int inner_w = tw + margin_x * 2;
+  const int min_w = std::abs(S(style.min_width));
+  if (min_w > 0 && inner_w < min_w) inner_w = min_w;
+  int inner_h = th + margin_y * 2;
+  const int min_h = std::abs(S(style.min_height));
+  if (min_h > 0 && inner_h < min_h) inner_h = min_h;
+  const int box_w = inner_w + offset_x * 2;
+  const int box_h = inner_h + offset_y * 2;
+  CloudRect content_rc(offset_x, offset_y, box_w - offset_x,
+                       box_h - offset_y);
+  const int gap = S(4);
+  const int cw = box_w - offset_x * 2;
+  const int ch = box_h - offset_y * 2;
+  int cx = cf.best ? cf.best_rc.left : caret.left;
+  int cy = cf.best ? cf.best_rc.bottom + gap : caret.bottom + gap;
+  if (work.bottom > work.top && cy + ch > work.bottom) {
+    cy = (cf.best ? cf.best_rc.top : caret.top) - gap - ch;
+  }
+  if (work.right > work.left && cx + cw > work.right) cx = work.right - cw;
+  if (cx < work.left) cx = work.left;
+  if (cy < work.top) cy = work.top;
+  const int wx = cx - offset_x;
+  const int wy = cy - offset_y;
+  SetWindowPos(hwnd, HWND_TOPMOST, wx, wy, box_w, box_h,
                SWP_NOACTIVATE | SWP_SHOWWINDOW);
-  InvalidateRect(hwnd, nullptr, TRUE);
-  UpdateWindow(hwnd);
+  cloud_hint_render(hwnd, text, style, dpi, box_w, box_h, offset_x, offset_y,
+                    content_rc);
 }
 
 static LRESULT CALLBACK cloud_hint_proc(HWND hwnd,
@@ -2825,7 +3279,6 @@ static LRESULT CALLBACK cloud_hint_proc(HWND hwnd,
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
-      cloud_hint_paint(hwnd, hdc);
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -2851,6 +3304,13 @@ static LRESULT CALLBACK cloud_hint_proc(HWND hwnd,
 
 static void cloud_hint_thread() {
   CloudHintState &st = cloud_hint();
+  CloudHintRenderCache &cache = cloud_hint_cache();
+  if (!cache.gdiplus_ok) {
+    Gdiplus::GdiplusStartupInput gsi;
+    ULONG_PTR token = 0;
+    if (Gdiplus::GdiplusStartup(&token, &gsi, nullptr) == Gdiplus::Ok)
+      cache.gdiplus_ok = true;
+  }
   HINSTANCE hi = GetModuleHandleW(nullptr);
   WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
   wc.lpfnWndProc = &cloud_hint_proc;
@@ -2860,7 +3320,8 @@ static void cloud_hint_thread() {
   wc.style = CS_HREDRAW | CS_VREDRAW;
   RegisterClassExW(&wc);
   HWND hwnd = CreateWindowExW(
-      WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+      WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT |
+          WS_EX_LAYERED,
       L"RimeLlmCloudHintBar", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hi,
       nullptr);
   {
@@ -2894,6 +3355,7 @@ static void cloud_hint_update(int state, const std::string &text,
     if (st.hwnd) PostMessageW(st.hwnd, WM_APP + 1, 0, 0);
     return;
   }
+  cloud_hint_reload_style_if_changed();
   CloudHintState &st = cloud_hint();
   if (state != 1 && (state != 2 || text.empty())) {
     // 隐藏请求不创建窗口线程（首次键前的 reset 不落盘/不建窗）。
@@ -3609,6 +4071,14 @@ static int lua_newindex(lua_State * L) {
         // 无害），dll 侧 debug 写入不致因目录缺失回退 %TEMP%
         if (!g_log_dir.empty() && g_log_dir.size() < MAX_PATH)
             CreateDirectoryA(g_log_dir.c_str(), nullptr);
+    }
+    else if (strcmp(key, "weasel_style_dir") == 0) {
+        // RIME 用户目录（weasel.yaml / build/weasel.yaml 所在）：异步提示条
+        // 读取其样式与候选窗保持一致（2026-12-16）
+        g_weasel_style_dir = luaL_checkstring(L, 3);
+        std::lock_guard<std::mutex> lk(g_hint_style_mu);
+        g_hint_style_stamp = -1;
+        g_hint_style_loaded_path.clear();
     }
     return 0;
 }

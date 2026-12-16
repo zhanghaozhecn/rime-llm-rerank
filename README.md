@@ -1,5 +1,15 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-16 异步重算提示条样式与候选框统一（与源码 v2026.12.16-5 同步）**——
+> - 插件版 `rime_llm.dll` 独立提示条改为分层窗 + GDI+，读取 Rime 用户目录
+>   `build/weasel.yaml`（`RIME_LLM_WEASEL_STYLE_YAML` 可覆盖）的
+>   `style/` 与配色方案（`color_scheme` 的 `back_color` / `border_color` /
+>   `candidate_text_color` / `shadow_color`，布局 `border` / `margin_x/y` /
+>   `round_corner` / `shadow_*` / `font_face` / `font_point`），与候选框同款
+>   视觉；lua 新增 `llm.weasel_style_dir = llm_user_dir()`（旧 DLL 忽略）。
+> - 验证：`smoke_cloud` 14/14 通过；DLL `a1953692`（6,179,840 B）、
+>   `llm_filter.lua` `dac9c016`。
+>
 > **2026-12-16 纠错编辑边：合法窗口放开 + 先验惩罚（与源码 v2026.12.16-3 同步）**——
 > - `RIME_LLM_CORR_VALIDWIN` 默认 0（放开合法窗口），新增
 >   `RIME_LLM_CORR_VALID_PEN` 默认 1.0 nats（合法窗口纠错边额外先验惩罚，

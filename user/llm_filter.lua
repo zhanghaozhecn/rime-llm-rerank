@@ -855,6 +855,9 @@ local function load_llm(env)
             cpp.log_dir = sdir
             _G.llm_log_dir = sdir
         end
+        -- RIME 用户目录（weasel.yaml/build/weasel.yaml 所在）：异步提示条
+        -- 读取候选窗同款样式（2026-12-16；旧 DLL 无此字段自动忽略）
+        pcall(function() cpp.weasel_style_dir = llm_user_dir() end)
         llm = cpp
         llm_loaded_for = true
     end
