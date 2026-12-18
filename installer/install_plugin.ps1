@@ -74,6 +74,11 @@ function Get-ModelState([string]$path) {
 # 留空 = 下载按钮提示手动放置。
 $MODEL_URL = "https://github.com/zhanghaozhecn/rime-llm-ime/releases/download/v2026.12.02-models/chime12l-q4km.gguf"
 
+# 源码版组件行（剥净 / 守卫 / 重建判据共用同一判据，2026-12-19）：llm_filter
+# 与 llm_pkeys（67890 长度键 + 精算键处理器），兼容行尾注释。官方小狼毫无这
+# 两个组件——漏剥则每次建引擎报 "error creating processor"。
+$SOURCE_COMP_RX = '^\s*-\s+llm_(filter|pkeys)\s*(#.*)?$'
+
 # ── N-gram 组句资产（2026-11-24 用户定案：打开开关时检测、可确认后自动下载）──
 # 来源 = 万象 RIME-LMDG 官方 release：LTS 语法模型 + nightly 词库包（dicts.zip）。
 # env 覆盖镜像/测试：RIME_LLM_NGRAM_URL / RIME_LLM_NGRAM_DICTS_URL。
@@ -461,7 +466,7 @@ function Update-LlmSection([string]$schemaPath, [hashtable]$p, [string]$modelPat
   if ($p.cloud_hint -eq $false) { $sec += "  cloud_hint: false" }
   else { $sec += "  cloud_hint: true" }
   if ($modelPath) { $sec += "  model_path: " + (Convert-ToYamlPath $modelPath) }
-  else { $sec += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
+  else { $sec += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\$DEFAULT_MODEL_NAME>" }
   $out = @()
   if ($start -gt 0) { $out += $lines[0..($start - 1)] }
   $out += $sec
@@ -504,7 +509,7 @@ function Merge-LlmParams($prior) {
 }
 
 # llm_rerank 配置节；modelPath 非空时写为生效行（反斜杠→正斜杠，含空格则加引号），
-# 留空则保持注释示例（运行时默认 %APPDATA%\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf）。
+# 留空则保持注释示例（运行时默认 %APPDATA%\Rime\<$DEFAULT_MODEL_NAME>）。
 # prior = 重跑加 LLM 时方案里已有的参数（Read-LlmParams 结果）——先剥后插
 # 重建节时逐键保留，防止重跑把用户自定义参数重置回默认（model_path 同思路）。
 function Get-LlmCfgLines([string]$modelPath, $prior, [bool]$enabled = $true) {
@@ -527,7 +532,7 @@ function Get-LlmCfgLines([string]$modelPath, $prior, [bool]$enabled = $true) {
   else { $l += "  rebeam_key: ''" }
   $l += "  cloud_hint: $(if ($d.cloud_hint) { 'true' } else { 'false' })"
   if ($modelPath) { $l += "  model_path: " + (Convert-ToYamlPath $modelPath) }
-  else { $l += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\MNN-Pocket-0.3B-Base-Q8_0.gguf>" }
+  else { $l += "  # model_path: <绝对路径；默认 = ${env:APPDATA}\Rime\$DEFAULT_MODEL_NAME>" }
   return $l
 }
 function Convert-ToYamlPath([string]$p) {
@@ -565,8 +570,8 @@ function Add-ModelPathToExisting([System.Collections.Generic.List[string]]$out, 
 # enabled = 写进节的 enabled（GUI 保存 = 复选框状态；CLI 接入 = true）
 function Edit-SchemaPlugin([string]$schemaPath, [string]$modelPath, $Log, $prior, [bool]$enabled = $true) {
   $lines = Read-Schema $schemaPath
-  if (($lines | Where-Object { $_ -match '^\s*-\s+llm_filter\s*$' }).Count -gt 0) {
-    throw "方案里已有源码版组件（- llm_filter）——插件版与源码版二选一，请先重装小狼毫并恢复原始方案配置"
+  if (($lines | Where-Object { $_ -match $SOURCE_COMP_RX }).Count -gt 0) {
+    throw "方案里已有源码版组件（- llm_filter / - llm_pkeys）——插件版与源码版二选一，请先重装小狼毫并恢复原始方案配置"
   }
   $changed = $false
   $hasProc = ($lines | Where-Object { $_ -match 'lua_processor@\*llm_processor' }).Count -gt 0
@@ -620,7 +625,7 @@ function Test-SchemaNeedsRebuild([string]$schemaPath) {
   $hasProc = ($lines | Where-Object { $_ -match 'lua_processor@\*llm_processor' }).Count -gt 0
   $hasFilt = ($lines | Where-Object { $_ -match 'lua_filter@\*llm_filter' }).Count -gt 0
   $hasCfg  = ($lines | Where-Object { $_ -match '^llm_rerank:' }).Count -gt 0
-  $hasOther = ($lines | Where-Object { $_ -match '^\s*-\s+llm_filter\s*$' }).Count -gt 0
+  $hasOther = ($lines | Where-Object { $_ -match $SOURCE_COMP_RX }).Count -gt 0
   $why = @()
   if (-not $hasCfg) { $why += "无配置节" }
   if (-not $hasProc) { $why += "缺 lua_processor" }
@@ -660,9 +665,12 @@ function Edit-SchemaRemove([string]$schemaPath, $Log) {
     if ($inCfg) {
       if ($ln -match '^\S') { $inCfg = $false } else { $removed++; continue }
     }
-    if ($ln -match '^\s*-\s+lua_processor@\*llm_processor\s*$' -or
-        $ln -match '^\s*-\s+lua_filter@\*llm_filter\s*$' -or
-        $ln -match '^\s*-\s+llm_filter\s*$') { $removed++; continue }
+    # 源码版组件行一并剥净：llm_filter / llm_pkeys（67890 长度键 + 精算键
+    # 处理器）——官方小狼毫无这两个组件，漏剥则每次建引擎报
+    # "error creating processor"；行尾注释（# 67890 长度键…）也兼容。
+    if ($ln -match '^\s*-\s+lua_processor@\*llm_processor\s*(#.*)?$' -or
+        $ln -match '^\s*-\s+lua_filter@\*llm_filter\s*(#.*)?$' -or
+        $ln -match $SOURCE_COMP_RX) { $removed++; continue }
     if ($ln -match '^llm_rerank:') {
       $removed++
       if ($out.Count -gt 0 -and $out[$out.Count - 1] -match '^\s*$') {

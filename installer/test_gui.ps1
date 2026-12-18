@@ -31,6 +31,7 @@ function Run-Cli([string]$action) {
   & $psExe -NoProfile -ExecutionPolicy Bypass -File $entry -CliAction $action -SchemaName "zz_test_gui.schema.yaml" 2>$null
 }
 
+$realAppData = $env:APPDATA               # 真实用户目录（bench 用真模型；仅读）
 $env:APPDATA = $sandbox                    # 全部子进程继承 → 读写全落沙箱
 $env:LLM_INSTALLER_NO_REDEPLOY = "1"
 # 用户目录也要钉在沙箱：GUI 现在优先注册表 RimeUserDir（真实机器上指向真目录），
@@ -638,7 +639,7 @@ engine:
   Combo-Key $cmb 0x24 "是"
   Start-Sleep -Milliseconds 400
   $modelBox = (Get-Ctls | Where-Object { $_.cls -match '(?i)COMBOBOX' } | Select-Object -Last 1).text
-  $expectDef = Join-Path (Join-Path $sandbox "Rime") "MNN-Pocket-0.3B-Base-Q8_0.gguf"
+  $expectDef = Join-Path (Join-Path $sandbox "Rime") "chime12l-q4km.gguf"
   Write-Host ("  模型路径框 = " + $modelBox)
   Assert ("默认模型路径 = 用户目录下的默认名（实测 '$modelBox'）") ($modelBox -eq $expectDef)
   # ③ 相对路径必须被拒绝（不落盘）
@@ -709,7 +710,7 @@ engine:
   Set-Edit $e13[3] "4"                    # 复原（后续相位不依赖）
 
   Write-Host "== G13b: CLI bench（真机 ≥5 核路径 + 不足 5 核路径）=="
-  $benchModel = "d:/gguf_models/MNN-Pocket-0.3B-Base-Q8_0.gguf"
+  $benchModel = Join-Path (Join-Path $realAppData "Rime") "chime12l-q4km.gguf"   # 真模型只读
   if (Test-Path $benchModel) {
     $env:RIME_LLM_FAKE_CORES = "5"       # 5 核 → 实测 4~5 两档（快）
     $o = (& $psExe -NoProfile -ExecutionPolicy Bypass -File $entry -CliAction bench `
@@ -776,7 +777,7 @@ engine:
   # 体量提示从**确认框文本**断言：跨进程 WM_SETTEXT 不触发 WinForms TextChanged
   # （本套件 646 行注释的同款已知怪癖），状态行的模型可疑显示走不了这条路；
   # A4 的用户可见文案在确认框里逐字出现，通道可靠
-  $fakeHalf = Join-Path (Join-Path $sandbox "Rime") "MNN-Pocket-0.3B-Base-Q8_0.gguf"
+  $fakeHalf = Join-Path (Join-Path $sandbox "Rime") "chime12l-q4km.gguf"
   $fsH = [IO.File]::Create($fakeHalf); [void]$fsH.SetLength(105MB); $fsH.Close()
   [void][W]::SendMsgStr($modelCmb.h, 0x000C, [IntPtr]::Zero, "")   # 清空 = 默认路径
   Start-Sleep -Milliseconds 300
@@ -809,7 +810,7 @@ engine:
   Assert "G14 前置：显式 model_path 已存入选中方案" (@(Get-ChildItem (Join-Path $sandbox "Rime") -Filter *.schema.yaml |
     Where-Object { (Get-Content $_.FullName -Encoding UTF8 |
       Where-Object { $_ -match 'model_path:' -and $_ -match 'g14_other' }).Count -ge 1 }).Count -ge 1)
-  $fakeFull = Join-Path (Join-Path $sandbox "Rime") "MNN-Pocket-0.3B-Base-Q8_0.gguf"
+  $fakeFull = Join-Path (Join-Path $sandbox "Rime") "chime12l-q4km.gguf"
   $fs14 = [IO.File]::Create($fakeFull); [void]$fs14.SetLength(386751840); $fs14.Close()
   [void][W]::SendMsgStr($modelCmb.h, 0x000C, [IntPtr]::Zero, "")   # 清空路径框 = 用户场景
   Start-Sleep -Milliseconds 300
@@ -833,7 +834,7 @@ engine:
   # 把「起子进程 → 读结果文件 → 解析 [RESULT] → 弹框 → 回填」整条链路跑通。
   # 依赖本机模型（不存在则跳过）——套件是本机维护用，不发布。
   Write-Host "== G13c: 真机实测路径（假 5 核 + 真模型，约 20 秒）=="
-  $benchModel2 = "d:/gguf_models/MNN-Pocket-0.3B-Base-Q8_0.gguf"
+  $benchModel2 = Join-Path (Join-Path $realAppData "Rime") "chime12l-q4km.gguf"  # 真模型只读
   if (-not (Test-Path $benchModel2)) {
     Write-Host "  （跳过：$benchModel2 不存在）"
   } else {

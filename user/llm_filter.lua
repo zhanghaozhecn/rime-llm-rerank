@@ -1977,25 +1977,38 @@ return function(translation, env)
                 local offs = { 0 }
                 local prev = 0
                 local sylt = syll_chars_table()
-                for _, w in ipairs(top.words or {}) do
-                    local we = tonumber(w.e)
-                    if we and we > prev and we <= #code then
-                        local nch = pkeys_nchars(w.w or "")
-                        if nch > 1 and sylt then
-                            local lens = syll_split(code:sub(prev + 1, we),
-                                                    sylt, nch)
-                            if lens and #lens == nch then
-                                local p2 = prev
-                                for _, l in ipairs(lens) do
-                                    p2 = p2 + l
-                                    if p2 > prev and p2 < we then
-                                        offs[#offs + 1] = p2
+                -- 优先 C++ 逐音节终点（2026-12-18，同步源码 v2026.12.18-1）：
+                -- 多音节 token 的词内切分由 beam 在自己的音节格上回溯，不依赖
+                -- 可选的 syll_chars.tsv——此前无表方案（rime_ice / 新装机各方案）
+                -- 多字词切不开 → nchars≠字数 → 67890 数字键静默放行。
+                if type(br.syl_ends) == "table"
+                        and #br.syl_ends == pkeys_nchars(top.text) then
+                    for _, e in ipairs(br.syl_ends) do
+                        offs[#offs + 1] = e
+                    end
+                    prev = #code
+                end
+                if #offs <= 1 then
+                    for _, w in ipairs(top.words or {}) do
+                        local we = tonumber(w.e)
+                        if we and we > prev and we <= #code then
+                            local nch = pkeys_nchars(w.w or "")
+                            if nch > 1 and sylt then
+                                local lens = syll_split(code:sub(prev + 1, we),
+                                                        sylt, nch)
+                                if lens and #lens == nch then
+                                    local p2 = prev
+                                    for _, l in ipairs(lens) do
+                                        p2 = p2 + l
+                                        if p2 > prev and p2 < we then
+                                            offs[#offs + 1] = p2
+                                        end
                                     end
                                 end
                             end
+                            offs[#offs + 1] = we
+                            prev = we
                         end
-                        offs[#offs + 1] = we
-                        prev = we
                     end
                 end
                 local inp = ""

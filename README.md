@@ -1,5 +1,45 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
+> **2026-12-19 沙箱全面检查（官方小狼毫 0.17.4 / librime 1.13.1 底座，4 方案 ×
+> 字词/整句）——修 6 项缺陷 + 安装器 2 项**（过程与未决项见
+> `memory/sandbox-check-20261219.md`）：
+> - **打字全死**：`llm_processor.lua` 的 `key:keycode()`（librime-lua 的
+>   `keycode` 是属性 getter）每键抛错，官方 0.17.4 的 LuaProcessor 出错即吞键
+>   （2026-11-20 引入，冒烟 mock 未覆盖）→ 改属性取值。
+> - **宿主崩溃**：模型未就绪时 `tok_ids`/`tok_count` 仍调 `llama_tokenize`
+>   （vocab 空指针）→ 未就绪回空表。
+> - **整句模式空上文永不加载模型**（首句恒为引擎原生句）：processor 的
+>   `prepare` 去重条件加「未就绪不去重」。
+> - **`cpu_cores` 从不生效**（processor 首键 prepare 先于 filter 写线程数）：
+>   processor 每键同步 `n_threads`。
+> - **67890 长度键在无 `syll_chars.tsv` 的方案静默失效**（多字词切不开）：
+>   同步源码 v2026.12.18-1，beam 结果新增逐音节码终点 `syl_ends`
+>   （`Result.top_syl_ends`，音节格回溯切分），快照优先取它。
+> - **键内提交码少末字母**（标点拆分 / 67890 / 精算键：`dozk`→`doz`，账本
+>   记错码、C 行码错）：按本键入口码捕获。
+> - **`enabled: false` 仍加载模型**（账本镜像回填 `llm_prep` 后触发
+>   prepare）：`trigger_prepare` 读 `enabled`。
+> - 安装器：`schema-add` / 剥离 / 重建判据共用 `$SOURCE_COMP_RX`，剥净源码版
+>   `- llm_filter` 与 `- llm_pkeys`（含行尾注释；此前漏剥 `llm_pkeys` → 每次
+>   建引擎报 `error creating processor`）；`model_path` 注释默认名改
+>   `chime12l-q4km.gguf`；`test_gui.ps1` 默认模型名与 bench 模型路径同步。
+> - 验证：沙箱无头打字（word/sent × pdsp / pdsp_zj / rime_ice / luna_pinyin，
+>   另以源码版 `rime.dll` 1.17.0 作第二底座复跑）全部 rc=0、无 SEH；冒烟 17 项
+>   断言全过（`beam_filter` 28/28、`cloud` 14/14、`pkeys` 30/30、
+>   `dict_lex` 13/13、`live_passthrough` 15/15、`sent_rank` 11/11 …）。
+> - DLL `a998716f`（6,182,400 B）；`llm_filter.lua` `d3b02ab5`；
+>   `llm_processor.lua` `e567031d`；`install_plugin.ps1` `b6ab8377`。
+> - **已知边界**（未改，待定）：① pdsp_zj（2 码 + `terra_pinyin`）整句模式在
+>   插件版**无 LLM 句**——插件 beam 的音节格靠码形串匹配词典读音，拿不到
+>   prism 的「2 码→带调拼音」映射（源码版走引擎 RimeLattice）；② pdsp 受
+>   `max_code_length: 4` 顶屏限制，整句模式只能出 2 字词；③ 字词模式 CE 为逐
+>   token 求和，多 token 词（如 `zhenbucuo`→真不错）天然输给单字（两版同构的
+>   设计特性，单 token 词不受影响）；④ 模型缺失时每键重试加载、W 记
+>   `not_ready`（契约的 `model_failed` + 5s 冷却插件版未实现）；⑤
+>   `test_gui.ps1` 断言停在 12-10 前的参数行（`max_tokens`/`ce_budget`），G1
+>   起崩溃，待重写；⑥ `lua_host.exe` 跑 beam 族冒烟时断言全过后在进程退出段
+>   崩溃（HEAD 版 DLL 同样复现，非本轮回归）。
+>
 > **2026-12-16 修复提示条与候选窗未对齐（与源码 v2026.12.16-7 同步）**——
 > - 候选窗窗口矩形四周含分层窗阴影/边框外边距（`offsetX/offsetY`），此前按
 >   窗口矩形锚定导致提示条左偏、间距偏大；现按同一公式扣掉四周边距，与

@@ -2375,6 +2375,84 @@ bool Beam::RunLocked(const std::string &code,
         out->sentences.push_back(std::move(sent));
       }
       out->n_tokens = (int)top.tseq.size();
+      // 首选句逐音节码终点（2026-12-18，同步源码 v2026.12.18-1）：token 边界
+      //（pend）≠ 字边界——多音节 token 在 [prev,end) 内按「边数 == 该词读音
+      // 的音节数」在本键音节格上回溯切分（优先全拼边）。读音取 sup（与 trie
+      // 同源）；读音表缺条目时按 UTF-8 字数试。任一 token 切不开 → 整体留空
+      //（Lua 67890 快照回退原词终点口径并按字数校验，不劫持数字键）。
+      out->top_syl_ends.clear();
+      {
+        auto split_span = [&](int a, int b, int k, std::vector<int> *ends) {
+          if (k <= 0 || b <= a || b > n) return false;
+          std::vector<std::vector<char>> okp(
+              (size_t)k + 1, std::vector<char>((size_t)n + 1, 0));
+          okp[0][(size_t)a] = 1;
+          for (int e = 0; e < k; e++)
+            for (int p = a; p < b; p++) {
+              if (!okp[(size_t)e][(size_t)p]) continue;
+              for (const auto &ed : syl[(size_t)p])
+                if (ed.end > p && ed.end <= b)
+                  okp[(size_t)e + 1][(size_t)ed.end] = 1;
+            }
+          if (!okp[(size_t)k][(size_t)b]) return false;
+          std::vector<int> rev;
+          int cur = b;
+          for (int e = k; e > 0; e--) {
+            int best = -1, best_type = 9;
+            for (int p = a; p < cur; p++) {
+              if (!okp[(size_t)e - 1][(size_t)p]) continue;
+              for (const auto &ed : syl[(size_t)p])
+                if (ed.end == cur && ed.type < best_type) {
+                  best = p;
+                  best_type = ed.type;
+                }
+            }
+            if (best < 0) return false;
+            rev.push_back(cur);
+            cur = best;
+          }
+          ends->clear();
+          for (auto it = rev.rbegin(); it != rev.rend(); ++it)
+            ends->push_back(*it);
+          return true;
+        };
+        int prev = 0;
+        bool full = true;
+        std::vector<int> all;
+        std::vector<int> part;
+        for (size_t j = 0; j < top.tseq.size(); j++) {
+          const int e = top.pend[j];
+          if (e <= prev || e > n) {
+            full = false;
+            break;
+          }
+          const std::string &txt = s.tok_text[top.tseq[j]];
+          bool done = false;
+          {
+            std::lock_guard<std::mutex> slk(s.sup_mu);
+            auto it = s.sup.find(txt);
+            if (it != s.sup.end())
+              for (const auto &rd : it->second)
+                if (split_span(prev, e, (int)rd.size(), &part)) {
+                  done = true;
+                  break;
+                }
+          }
+          if (!done) {
+            int nch = 0;
+            for (unsigned char ch : txt)
+              if (ch < 0x80 || ch >= 0xC0) nch++;
+            if (nch >= 1 && split_span(prev, e, nch, &part)) done = true;
+          }
+          if (!done) {
+            full = false;
+            break;
+          }
+          all.insert(all.end(), part.begin(), part.end());
+          prev = e;
+        }
+        if (full && !all.empty()) out->top_syl_ends = std::move(all);
+      }
       // 每句置信（2026-12-14 修订，源码版同构）：终态 active 集按
       // **total()（lm+chan，与最终排序同口径）** 求各句文本质量占比——旧
       // 口径读 pos_hyps 快照的纯 lm 权重，简拼混拼下 chan 罚差异大，会出

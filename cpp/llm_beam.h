@@ -101,6 +101,10 @@ struct Result {
   // 与 sentences 对齐；p_i = 终态位置快照里该句文本的 LM 质量 / 总质量
   // （与 pj 同口径，p_1 ≈ pfull）。Lua 侧候选 2/3 决策用 sentence_p[2]。
   std::vector<double> sentence_p;
+  // 首选句逐音节码终点（2026-12-18，同步源码 v2026.12.18-1 的 67890 逐字码
+  // 偏移）：多音节 token 在音节格上回溯切出音节边界；任一 token 切不开则
+  // 整体为空（调用方回退词终点口径并按字数校验）。
+  std::vector<int> top_syl_ends;
   std::vector<WordCand> words;       // 词边界候选（share 降序、(text,start,end)
                                      // logaddexp 合并、每 span ≤4、cap 16）
   // 满覆盖重排词池（2026-12-09 用户令）：与 words 同源（merged 后 share 降序），

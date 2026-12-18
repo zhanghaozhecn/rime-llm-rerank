@@ -69,6 +69,20 @@ end
 -- 不一致会导致 prep 永远不命中 → 每次 score 完整解码 (~50ms)。
 -- 中文无空白两者相同; 含英文/空格 (如 "Hello world 你好") 时保证一致。
 local function trigger_prepare(env)
+    -- enabled=false 不预解码（2026-12-19 沙箱实测）：账本镜像 beam_uf_fn 会
+    -- require DLL 并回填 llm_prep，disabled 态此前也会经本函数触发模型加载
+    -- （白占 ~145MB 内存 + 首键加载耗时）。配置树不可得时保持原行为。
+    do
+        local cfg = env and env.engine and env.engine.schema
+                    and env.engine.schema.config
+        if cfg then
+            local en = true
+            pcall(function()
+                en = cfg:get_bool("llm_rerank/enabled") or false
+            end)
+            if not en then return end
+        end
+    end
     local cur_ctx = (_G.llm_context_get(env) or ""):gsub('%s+', '')
     -- 组合区已确认前缀（2026-11-23）：与 filter 的 ctx 口径一致，prep 才能
     -- 命中；prefix 变化也视为 ctx 变化（去重键含 prefix）
@@ -78,7 +92,14 @@ local function trigger_prepare(env)
         if okc and type(pf) == "string" then cur_pf = pf end
     end
     local key = cur_pf ~= "" and (cur_ctx .. "\x1c" .. cur_pf) or cur_ctx
-    if llm_prep and llm_prep.prepare and key ~= last_prep_ctx then
+    -- 模型未就绪时不去重（2026-12-18 沙箱实测）：首键的模型加载正是由这里的
+    -- prepare 发起，而空上文（会话首句）下 key == last_prep_ctx == "" → 从不
+    -- 调用 prepare → 整句模式没有任何别的入口触发加载（字词模式 score 会）→
+    -- 模型永不加载，首句永远走引擎原生句，直到用户上屏过一次。未就绪时
+    -- 每键重试（加载中 prepare 立即返回，零开销）。
+    local ready = llm_prep and llm_prep.is_ready and llm_prep.is_ready() or false
+    if llm_prep and llm_prep.prepare
+            and (key ~= last_prep_ctx or not ready) then
         -- 2026-11-18：只有 DLL 真正受理（返回 true）才记账。此前先记账后调用，
         -- 一旦 prepare 因"模型加载中 / 推理持锁被跳过"被丢弃就再也不会重试，
         -- 满码评分只能走完整 S1（真机 4 连 prep=0 的成因之一）。
@@ -949,6 +970,21 @@ local function processor(key, env)
     -- 每键代次：上下文快照缓存键（processor 与 filter 同键复用同一份
     -- 快照，消除 prepare/score 读取竞态）
     _G.llm_key_seq = (_G.llm_key_seq or 0) + 1
+    -- 本键入口输入码（2026-12-19 沙箱实测修复）：标点拆分 / 67890 长度键 /
+    -- 精算键的确认发生在本 processor 内、早于下方「输入变空」捕获块——
+    -- 旧逻辑只认上一键入口码（少末字母：dozk→doz），词码对账本记错码、
+    -- C 行码错。键内提交时本键入口码才是完整码。
+    local ctx_entry = env.engine.context
+    local inp0 = ctx_entry and ctx_entry.input or ""
+    -- 键内提交且整段已清空：按入口码捕获完整码（提前 return 的分支——
+    -- 长度键 / 精算键——到不了下方通用捕获块，必须在此补一次）
+    local function capture_inkey_commit()
+        if inp0 ~= "" and (ctx_entry.input or "") == "" then
+            pending_code = inp0
+            last_full = ""
+            prev_input = ""
+        end
+    end
 
     -- 自动精算提示条清理：非组合态 / Escape / 编辑键立即收起旧提示与任务
     -- （组合提交另由 commit_notifier 清理；普通续打键由 filter 重新调度）。
@@ -1005,6 +1041,7 @@ local function processor(key, env)
                         if mod.cloud_rebeam_reset then
                             pcall(mod.cloud_rebeam_reset)
                         end
+                        capture_inkey_commit()
                         return 1   -- kAccepted
                     end
                     return 1   -- 计算中/未就绪/失败：吞键，不等待、不输入标点
@@ -1018,6 +1055,7 @@ local function processor(key, env)
             local c, a = key_mods(key)
             if not c and not a and os.getenv("RIME_LLM_PKEYS") ~= "0"
                     and pkeys_commit(env, digit) then
+                capture_inkey_commit()
                 return 1   -- kAccepted
             end
         end
@@ -1149,6 +1187,14 @@ local function processor(key, env)
                 _G.llm_log_dir = sdir
             end
         end
+        -- cpu_cores 先于首次 prepare 同步（2026-12-18 沙箱实测）：首键的模型
+        -- 加载由本 processor 的 prepare 触发，filter 的 load_llm 在同键稍后
+        -- 才写 n_threads → 方案 cpu_cores 从不生效（cpu_cores=6 仍按 4 线程
+        -- 建 context / beam）。与 model_path 同款每键轻量同步。
+        local v = sc:get_int("llm_rerank/cpu_cores")
+        if v and v > 0 and llm_prep and llm_prep.n_threads ~= v then
+            llm_prep.n_threads = v
+        end
         -- model_path 每键轻量同步（仅变化时写，2026-08-31 修配置不生效的
         -- 根因）：路径只在"一次性 require 块"里读的话，首个触发 require 的
         -- 会话（部署期编译会话/配置未就绪的瞬间）会把默认路径永久固化到
@@ -1204,7 +1250,11 @@ local function processor(key, env)
     -- 退格 <0x21 都不在区间）。confirm 后走既有"输入变空捕获码"路径，
     -- bump/C 行零改动；候选/段绑定缺失时 pcall 兜底回原行为。
     do
-        local kc = key:keycode()
+        -- keycode 是 librime-lua 的属性取值（__index getter），不是方法：
+        -- 写成 key:keycode() = 调用 number → 每键抛错；官方 0.17.4（librime
+        -- 1.13.1）的 LuaProcessor 出错返回 kRejected → 整个按键被吞、无法
+        -- 打字（2026-12-18 沙箱实测；2026-11-20 引入，冒烟 mock 未覆盖）
+        local kc = key.keycode
         if ctx.input ~= "" and ctx.input:match("^%l+$")
                 and kc >= 0x21 and kc <= 0x7e
                 and not (kc >= 0x30 and kc <= 0x39)
@@ -1229,9 +1279,14 @@ local function processor(key, env)
     end
 
     -- 输入变空 → 捕获本次上屏码（手动选词、Tab、数字键）
-    if prev_input ~= "" and ctx.input == "" then
-        pending_code = prev_input
-        last_full = ""  -- 已消费
+    if ctx.input == "" then
+        if inp0 ~= "" then
+            pending_code = inp0   -- 本键内提交：入口码即完整码
+            last_full = ""        -- 已消费
+        elseif prev_input ~= "" then
+            pending_code = prev_input
+            last_full = ""        -- 已消费
+        end
     end
     prev_input = ctx.input
 

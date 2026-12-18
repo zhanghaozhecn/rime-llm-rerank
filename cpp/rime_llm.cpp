@@ -1273,6 +1273,12 @@ static std::vector<llama_token> greedy_tokenize(const char * text) {
 }
 
 static std::vector<llama_token> tokenize(const char * text) {
+    // 模型未就绪（加载中 / 加载失败）绝不能进 llama_tokenize：g_vocab 为空 →
+    // 0xC0000005。2026-12-18 沙箱实测：字词模式首个码型命中的键上
+    // llm.tok_ids 先于模型加载完成被调用（pcall 拦不住原生访问违例）→
+    // 宿主进程直接崩溃。返回空序列，lua 侧按"无 token 信息"回退（不判
+    // 免费候选），模型就绪后的键自然恢复。
+    if (!g_vocab) return std::vector<llama_token>();
     if (g_tok_greedy) return greedy_tokenize(text);
     std::vector<llama_token> toks(128);
     int n = llama_tokenize(g_vocab, text, (int)strlen(text),
@@ -3827,6 +3833,9 @@ static int lua_tok_count(lua_State * L) {
     int n = (int)luaL_len(L, 1);
     if (n > 96) n = 96;
     lua_newtable(L);
+    // 模型未就绪：不 tokenize（g_pieces 可能尚在装载——g_tok_greedy 先于
+    // g_pieces 置位，越过 g_loaded 读会撞上半成品表），回空表
+    if (!g_loaded.load()) return 1;
     for (int i = 1; i <= n; i++) {
         lua_rawgeti(L, 1, i);
         const char *s = lua_tostring(L, -1);
@@ -3852,6 +3861,7 @@ static int lua_tok_ids(lua_State * L) {
     int n = (int)luaL_len(L, 1);
     if (n > 96) n = 96;
     lua_newtable(L);
+    if (!g_loaded.load()) return 1;   // 同 lua_tok_count：未就绪回空表
     for (int i = 1; i <= n; i++) {
         lua_rawgeti(L, 1, i);
         const char *s = lua_tostring(L, -1);
@@ -4505,6 +4515,14 @@ int lua_beam_sentences(lua_State *L) {
     lua_rawseti(L, -2, (lua_Integer)i + 1);
   }
   lua_setfield(L, -2, "sp");
+  // 首选句逐音节码终点（2026-12-18，67890 逐字码偏移；对应 sentences[1]）
+  lua_pushstring(L, "syl_ends");
+  lua_createtable(L, (int)r.top_syl_ends.size(), 0);
+  for (size_t i = 0; i < r.top_syl_ends.size(); i++) {
+    lua_pushinteger(L, (lua_Integer)r.top_syl_ends[i]);
+    lua_rawseti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_rawset(L, -3);
   // 用户词频先验调试（2026-12-09 协议 v10，与源码版 B/U 行同源）：
   // uf_on/uf_tick/uf_entries + uf_hits[{text,start,end,eff,bonus}]。
   lua_pushboolean(L, r.uf_on ? 1 : 0);
