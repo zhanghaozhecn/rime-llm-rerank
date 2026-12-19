@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "llm_algebra.h"
 #include "llm_beam.h"
 
 namespace rime_llm_dict_lex {
@@ -65,6 +66,13 @@ struct LexResult {
   // 不属于简体字面）。缓存键一部分（v5 起写入）。
   bool t2s = true;
   double unknown_syls_frac = 0.0;  // 推导音节 ∉ 编译期音节集 占比（异体系判据）
+  // 2026-12-19 方案 speller/algebra 投影（llm_algebra）：字典规范读音 →
+  // 用户可输入拼写边表（ProjEdge：拼写 → 规范音节 + 类型）。hash = 规则
+  // 内容指纹（缓存键一部分）；applied = 投影生效（条目读音表需按拼写表
+  // 建自建音节格，lua 侧 need 判据含本项）。
+  uint32_t algebra_hash = 0;
+  bool algebra_applied = false;
+  std::vector<rime_llm_beam::ProjEdge> proj_edges;
   std::string dict_path;
   unsigned long long dict_mtime = 0;
   unsigned long long dict_size = 0;
@@ -91,14 +99,17 @@ bool Derive(const std::string &dict_path, const std::string &prior_path,
             const PriorTable &prior,
             const std::vector<std::string> &tok_text,
             const std::vector<std::vector<std::vector<std::string>>> &base,
-            LexResult *out, bool t2s = true);
+            LexResult *out, bool t2s = true,
+            const rime_llm_algebra::Projection *alg = nullptr);
 
 // 缓存（llm_rerank/<方案>/beam_lex.bin）。Load 校验头（dict 路径一致 +
-// mtime + size + n_vocab + 先验表签名一致），失配返回 false。
+// mtime + size + n_vocab + 先验表签名 + algebra 规则指纹一致），失配返回
+// false。
 bool LoadCache(const std::string &cache_path,
                const std::string &dict_path_expect,
                const std::string &prior_path_expect, unsigned n_vocab_expect,
-               LexResult *out, bool t2s_expect = true);
+               LexResult *out, bool t2s_expect = true,
+               uint32_t algebra_hash_expect = 0);
 bool SaveCache(const std::string &cache_path, const LexResult &res);
 
 }  // namespace rime_llm_dict_lex

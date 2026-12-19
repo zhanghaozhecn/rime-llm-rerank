@@ -746,6 +746,35 @@ local function asset_file(name)
     return nil
 end
 
+-- 已解析方案 schema（build/<id>.schema.yaml 优先——speller/algebra 的
+-- __patch 预设已展开）：2026-12-19 插件 beam 读音表按方案 algebra 做音节
+-- 拼写投影（输入码 → 规范读音，覆盖拼读双拼/双拼/带调等转换型方案）。
+local function schema_yaml_file()
+    local sid = schema_safe(_G.llm_schema_id)
+    if sid == "" then return nil end
+    local ud = llm_user_dir()
+    local ok, sd = pcall(function() return rime_api.get_shared_data_dir() end)
+    if not ok or type(sd) ~= "string" then sd = "" end
+    local cands = {}
+    if ud and ud ~= "" then
+        cands[#cands + 1] = ud .. "\\build\\" .. sid .. ".schema.yaml"
+    end
+    if sd ~= "" then
+        cands[#cands + 1] = sd .. "\\build\\" .. sid .. ".schema.yaml"
+    end
+    if ud and ud ~= "" then
+        cands[#cands + 1] = ud .. "\\" .. sid .. ".schema.yaml"
+    end
+    if sd ~= "" then
+        cands[#cands + 1] = sd .. "\\" .. sid .. ".schema.yaml"
+    end
+    for _, p in ipairs(cands) do
+        local f = io.open(p, "rb")
+        if f then f:close() return p end
+    end
+    return nil
+end
+
 -- 返回 true = 已处理过（成功或明确跳过）；false = 本键跳过（路径不可得）
 local function dict_lex_apply(cfg)
     if not (llm and llm.dict_lex) then return true end
@@ -781,13 +810,17 @@ local function dict_lex_apply(cfg)
     -- beam 把 的 全判给同码的 图/帆/峰）。形码无多音，先验本就无意义。
     local bias_path = cfg.xingma and "" or
                       (asset_file("sentence_bias.tsv") or "")
+    local schema_path = schema_yaml_file() or ""
     local ok, stat = pcall(llm.dict_lex, dict_path, cache_path,
-                           cfg.xingma and true or false, bias_path)
+                           cfg.xingma and true or false, bias_path,
+                           schema_path)
     local msg = ok and tostring(stat) or "dict_lex error: " .. tostring(stat)
     if cfg.debug_fusion then
         live("X|scope=dict_lex|msg=" .. live_esc(msg:sub(1, 200)))
         live("X|scope=bias_src|msg=" .. live_esc((bias_path ~= "" and
              bias_path or "none"):sub(-80)))
+        live("X|scope=schema_src|msg=" .. live_esc((schema_path ~= "" and
+             schema_path or "none"):sub(-100)))
     end
     return true
 end

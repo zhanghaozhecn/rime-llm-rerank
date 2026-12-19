@@ -443,6 +443,14 @@ struct Beam::Impl {
   std::vector<char> trad;
   std::vector<TrieNode> trie;
   std::unordered_set<std::string> syls;
+  // 2026-12-19 方案 speller/algebra 投影：输入拼写 → [(规范音节, beam 类型)]。
+  // algebra_lex = 读音表由投影驱动：自建音节格按本表建边（输入码子串 L →
+  // end=st+L、trie 键=规范音节）；不再合成首字母简拼边，零声母 OOV 门也
+  // 不按拼音首字母判（码形未必是拼音）。与 sup 同锁（sup_mu）读写。
+  std::unordered_map<std::string, std::vector<std::pair<std::string, uint8_t>>>
+      in_map;
+  int max_in_syl = 0;  // 输入拼写最大字节长（自建格窗口上限）
+  bool algebra_lex = false;
   int max_syl = 6;
   // 编译期基准读音（2026-12-04，Init 解析 llm_pinyin_table.h 留存）：
   // tid → 读音列表（读音 = 音节序列），词典推导（llm_dict_lex）的投影
@@ -570,6 +578,31 @@ struct Beam::Impl {
       trie[(size_t)node].priors.push_back(
           priors && ei < priors->size() ? (*priors)[ei] : 0.0f);
     }
+  }
+
+  // 输入切片按 algebra 拼写表展开为规范音节拼接串集合（DP）。调用方持
+  // sup_mu（与 in_map 同锁）。无完整切分/非 algebra 表 → false。
+  bool MapSlice(const std::string &slice,
+                std::unordered_set<std::string> *out) const {
+    out->clear();
+    if (slice.empty() || in_map.empty() || max_in_syl <= 0) return false;
+    const size_t n = slice.size();
+    std::vector<std::unordered_set<std::string>> dp(n + 1);
+    dp[0].insert(std::string());
+    for (size_t i = 0; i < n; i++) {
+      if (dp[i].empty()) continue;
+      const int mx = (std::min)(max_in_syl, (int)(n - i));
+      for (int L = 1; L <= mx; L++) {
+        auto it = in_map.find(slice.substr(i, (size_t)L));
+        if (it == in_map.end()) continue;
+        for (const auto &kv : it->second) {
+          for (const auto &pre : dp[i])
+            dp[i + (size_t)L].insert(pre + kv.first);
+        }
+      }
+    }
+    *out = std::move(dp[n]);
+    return !out->empty();
   }
 
   int AllocSeq() {
@@ -857,8 +890,12 @@ bool Beam::Init(llama_model *model, const llama_vocab *vocab, int n_threads,
   s.BuildTrie(base_entries);
   {
     // 读音支持表（2026-12-14）：与 trie 同源；ApplyLex 换表时整体重建。
+    // 2026-12-19 algebra 投影表同批清空（Init 重建编译期表 = 非投影态）。
     std::lock_guard<std::mutex> lk(s.sup_mu);
     s.sup.clear();
+    s.in_map.clear();
+    s.max_in_syl = 0;
+    s.algebra_lex = false;
     s.sup.reserve(base_entries.size());
     for (const auto &e : base_entries) {
       if (e.first < 0 || e.first >= nv || e.second.empty()) continue;
@@ -895,6 +932,12 @@ void Beam::Shutdown() {
   }
   s.trie.clear();
   s.syls.clear();
+  s.algebra_lex = false;
+  {
+    std::lock_guard<std::mutex> lk(s.sup_mu);
+    s.in_map.clear();
+    s.max_in_syl = 0;
+  }
   ready_ = false;
 }
 
@@ -990,7 +1033,8 @@ void Beam::SnapshotForLex(
   *base = s.base_readings;
 }
 
-bool Beam::ApplyLex(const std::vector<LexEntry> &entries) {
+bool Beam::ApplyLex(const std::vector<LexEntry> &entries, bool algebra_lex,
+                    const std::vector<ProjEdge> *proj) {
   if (!impl_ || !ready_.load() || entries.empty()) return false;
   Impl &s = *impl_;
   if (!s.ctx || !s.ctx_mu) return false;
@@ -1009,24 +1053,69 @@ bool Beam::ApplyLex(const std::vector<LexEntry> &entries) {
   Impl tmp;
   tmp.BuildTrie(flat, &priors);
   if (tmp.trie.empty() || tmp.trie[0].child.empty()) return false;
+  // 输入拼写 → 规范音节边表（algebra 投影方案）：只保留 trie 里存在的规范
+  // 音节（词表未覆盖的音节永不成为路径）。逐拼写去重（同拼写同音节取小 type）。
+  std::unordered_map<std::string,
+                     std::vector<std::pair<std::string, uint8_t>>>
+      imap;
+  int max_in = 0;
+  if (algebra_lex && proj && !proj->empty()) {
+    imap.reserve(proj->size() * 2);
+    for (const auto &pe : *proj) {
+      if (pe.spelling.empty() || pe.canonical.empty()) continue;
+      if (!tmp.syls.count(pe.canonical)) continue;
+      imap[pe.spelling].emplace_back(pe.canonical, pe.type);
+      if ((int)pe.spelling.size() > max_in)
+        max_in = (int)pe.spelling.size();
+    }
+    for (auto &kv : imap) {
+      auto &v = kv.second;
+      std::sort(v.begin(), v.end(),
+                [](const std::pair<std::string, uint8_t> &a,
+                   const std::pair<std::string, uint8_t> &b) {
+                  if (a.first != b.first) return a.first < b.first;
+                  return a.second < b.second;
+                });
+      v.erase(std::unique(v.begin(), v.end()), v.end());
+      // 同一规范音节同拼写多类型取最优（小）
+      size_t w = 0;
+      for (size_t k = 0; k < v.size(); k++) {
+        if (w && v[k].first == v[w - 1].first) {
+          if (v[k].second < v[w - 1].second) v[w - 1].second = v[k].second;
+          continue;
+        }
+        v[w++] = v[k];
+      }
+      v.resize(w);
+    }
+    if (imap.empty()) {
+      algebra_lex = false;
+      max_in = 0;
+    }
+  }
   // ② 锁内换表 + 重置增量状态缓存（KV seq 复用 / pos_hyps 快照跨读音
   // 表不可信；prefix seq 在 beam 分区，ResetSeqAlloc 连它一起清）。
   std::lock_guard<std::mutex> lk(*s.ctx_mu);
   s.trie = std::move(tmp.trie);
   s.syls = std::move(tmp.syls);
+  s.algebra_lex = algebra_lex;
   s.max_syl = tmp.max_syl;
   s.cache = BeamCache{};
   s.ResetSeqAlloc();
   {
     // 读音支持表同步重建（2026-12-14）：换表后「读得出什么音」以新表为准。
     std::lock_guard<std::mutex> slk(s.sup_mu);
+    s.in_map = std::move(imap);
+    s.max_in_syl = max_in;
     s.sup.clear();
     s.sup.reserve(flat.size());
     for (const auto &f : flat)
       s.sup[s.tok_text[(size_t)f.first]].push_back(f.second);
   }
-  beam_log("lex: applied entries=%d trie_nodes=%d syls=%d max_syl=%d",
-           (int)flat.size(), (int)s.trie.size(), (int)s.syls.size(), s.max_syl);
+  beam_log("lex: applied entries=%d trie_nodes=%d syls=%d max_syl=%d alg=%d "
+           "in_map=%zu max_in_syl=%d",
+           (int)flat.size(), (int)s.trie.size(), (int)s.syls.size(), s.max_syl,
+           (int)algebra_lex, s.in_map.size(), s.max_in_syl);
   return true;
 }
 
@@ -1042,6 +1131,14 @@ bool Beam::SupportsReading(const std::string &text,
   std::lock_guard<std::mutex> lk(s.sup_mu);
   auto it = s.sup.find(text);
   if (it == s.sup.end()) return true;
+  // algebra 投影方案：切片按拼写表展开成规范音节拼接串集合（无映射 =
+  // 切片不可完整切分/非整拼，保守放行，与「表里无该文本」同口径）。
+  std::unordered_set<std::string> canon;
+  bool mapped = false;
+  if (s.algebra_lex) {
+    if (!s.MapSlice(slice, &canon) || canon.empty()) return true;
+    mapped = true;
+  }
   for (const auto &rd : it->second) {
     cat.clear();
     ini.clear();
@@ -1049,10 +1146,20 @@ bool Beam::SupportsReading(const std::string &text,
       cat += sy;
       if (!sy.empty()) ini.push_back(sy[0]);
     }
-    if (cat == slice) return true;
-    if (cat.size() > slice.size() && cat.compare(0, slice.size(), slice) == 0)
-      return true;
-    if (ini == slice) return true;
+    if (!mapped) {
+      if (cat == slice) return true;
+      if (cat.size() > slice.size() &&
+          cat.compare(0, slice.size(), slice) == 0)
+        return true;
+      if (ini == slice) return true;
+    } else {
+      for (const auto &c : canon) {
+        if (cat == c) return true;
+        if (cat.size() > c.size() && cat.compare(0, c.size(), c) == 0)
+          return true;
+      }
+      if (ini == slice) return true;
+    }
   }
   return false;
 }
@@ -1065,17 +1172,33 @@ int Beam::SingleCharExactReading(const std::string &text,
   std::lock_guard<std::mutex> lk(s.sup_mu);
   auto it = s.sup.find(text);
   if (it == s.sup.end()) return -1;
+  std::unordered_set<std::string> canon;
+  bool mapped = false;
+  if (s.algebra_lex) {
+    if (!s.MapSlice(slice, &canon) || canon.empty()) return -1;
+    mapped = true;
+  }
   bool prefix = false;
   for (const auto &rd : it->second) {
     std::string cat;
     for (const auto &sy : rd) cat += sy;
-    if (cat == slice) return 1;
-    if (cat.size() > slice.size() &&
-        cat.compare(0, slice.size(), slice) == 0)
-      prefix = true;
-    if (slice.size() > cat.size() &&
-        slice.compare(0, cat.size(), cat) == 0)
-      prefix = true;
+    if (!mapped) {
+      if (cat == slice) return 1;
+      if (cat.size() > slice.size() &&
+          cat.compare(0, slice.size(), slice) == 0)
+        prefix = true;
+      if (slice.size() > cat.size() &&
+          slice.compare(0, cat.size(), cat) == 0)
+        prefix = true;
+    } else {
+      for (const auto &c : canon) {
+        if (cat == c) return 1;
+        if (cat.size() > c.size() && cat.compare(0, c.size(), c) == 0)
+          prefix = true;
+        if (c.size() > cat.size() && c.compare(0, cat.size(), cat) == 0)
+          prefix = true;
+      }
+    }
   }
   return prefix ? 0 : -1;
 }
@@ -1290,22 +1413,44 @@ bool Beam::RunLocked(const std::string &code,
       have_ext = true;
     }
   }
-  for (int st = 0; st < n; st++) {
-    auto &own = syl_own[(size_t)st];
-    for (int L = 1; L <= s.max_syl && st + L <= n; L++) {
-      std::string sub = code.substr((size_t)st, (size_t)L);
-      if (s.syls.count(sub)) own.push_back({st + L, sub, 0, 0.0f, false});
-    }
-    // 简拼边（插件版自建格；源码版这层由 RimeLattice 提供）：首字母消费
-    // 1 码、zh/ch/sh 两字母消费 2 码，边类型 1（罚 log 0.1）。同一音节可能
-    // 同时出 1 码与 2 码边（zh 族），由后面的 (tid,end) 去重取最大 chan。
-    for (const auto &syl : s.syls) {
-      if (syl.empty() || syl[0] != code[(size_t)st]) continue;
-      own.push_back({st + 1, syl, 1, edge_penalty(1), false});
-      const bool zcs = (syl[0] == 'z' || syl[0] == 'c' || syl[0] == 's');
-      if (zcs && syl.size() >= 3 && syl[1] == 'h' && st + 2 <= n &&
-          code[(size_t)st + 1] == 'h')
-        own.push_back({st + 2, syl, 1, edge_penalty(1), false});
+  const int max_lat_syl = s.algebra_lex ? s.max_in_syl : s.max_syl;
+  {
+    std::lock_guard<std::mutex> slk(s.sup_mu);
+    for (int st = 0; st < n; st++) {
+      auto &own = syl_own[(size_t)st];
+      if (s.algebra_lex) {
+        // algebra 投影方案（2026-12-19）：输入码子串 → 规范音节边，与
+        // librime prism 的 spelling→syllable 映射同源。边类型来自方案
+        // algebra（xform/derive=正常、abbrev=简拼、fuzz=模糊）；拼写表
+        // 已含方案声明的简拼/派生，不再合成首字母简拼边。
+        for (int L = 1; L <= max_lat_syl && st + L <= n; L++) {
+          std::string sub = code.substr((size_t)st, (size_t)L);
+          auto it = s.in_map.find(sub);
+          if (it == s.in_map.end()) continue;
+          for (const auto &ce : it->second) {
+            int ty = (int)ce.second;
+            own.push_back(
+                {st + L, ce.first, ty, edge_penalty(ty), false});
+          }
+        }
+        continue;
+      }
+      for (int L = 1; L <= s.max_syl && st + L <= n; L++) {
+        std::string sub = code.substr((size_t)st, (size_t)L);
+        if (s.syls.count(sub))
+          own.push_back({st + L, sub, 0, 0.0f, false});
+      }
+      // 简拼边（插件版自建格；源码版这层由 RimeLattice 提供）：首字母消费
+      // 1 码、zh/ch/sh 两字母消费 2 码，边类型 1（罚 log 0.1）。同一音节可能
+      // 同时出 1 码与 2 码边（zh 族），由后面的 (tid,end) 去重取最大 chan。
+      for (const auto &syl : s.syls) {
+        if (syl.empty() || syl[0] != code[(size_t)st]) continue;
+        own.push_back({st + 1, syl, 1, edge_penalty(1), false});
+        const bool zcs = (syl[0] == 'z' || syl[0] == 'c' || syl[0] == 's');
+        if (zcs && syl.size() >= 3 && syl[1] == 'h' && st + 2 <= n &&
+            code[(size_t)st + 1] == 'h')
+          own.push_back({st + 2, syl, 1, edge_penalty(1), false});
+      }
     }
   }
   auto covers = [n](const std::vector<std::vector<SylEdge>> &g) {
@@ -1363,7 +1508,9 @@ bool Beam::RunLocked(const std::string &code,
   // 也造边（RIME_LLM_CORR_VALIDWIN=0，合法窗加 RIME_LLM_CORR_VALID_PEN=1
   // nat 先验惩罚；=1 退回只非法窗口）；每位置 cap。
   // s.corr 由 bridge 在一次性重算时设置；code 必须纯字母。
-  if (s.corr && is_letters_code(code)) {
+  // 2026-12-19 algebra 投影方案不启用编辑边：纠错模型/窗口按全拼字母
+  // 音节长度设计，投影拼写表（2 码/双拼等）无对应关系（保持关闭）。
+  if (s.corr && is_letters_code(code) && !s.algebra_lex) {
     const TypoTable &T = typo_table();
     const int maxe = env_int("RIME_LLM_CORR_MAXE", 6, 1, 32);
     const bool skip_valid = env_int("RIME_LLM_CORR_VALIDWIN", 0, 0, 1) != 0;
@@ -1588,7 +1735,7 @@ bool Beam::RunLocked(const std::string &code,
   auto edge_full = [&](int st, const SylEdge &e) {
     // 2026-12-14 纠错：编辑边不算完整全拼（OOV 池不收纠错词，源码同构）
     if (e.type != 0 || e.typo) return false;
-    if (zero_apos && !e.syl.empty()) {
+    if (zero_apos && !s.algebra_lex && !e.syl.empty()) {
       const char c0 = e.syl[0];
       if (c0 == 'a' || c0 == 'e' || c0 == 'o')
         // 显式分隔：零声母边前一字符是 '（Rime 把 ' 吸进前一个音节切片）

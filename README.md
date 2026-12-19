@@ -1,8 +1,8 @@
 # RIME LLM 候选重排（rime-llm-rerank）
 
 > **2026-12-19 沙箱全面检查（官方小狼毫 0.17.4 / librime 1.13.1 底座，4 方案 ×
-> 字词/整句）——修 6 项缺陷 + 安装器 2 项**（过程与未决项见
-> `memory/sandbox-check-20261219.md`）：
+> 字词/整句）——修 6 项缺陷 + 整句方案 algebra 音节编码投影 + 安装器 2 项**
+> （过程与未决项见 `memory/sandbox-check-20261219.md`）：
 > - **打字全死**：`llm_processor.lua` 的 `key:keycode()`（librime-lua 的
 >   `keycode` 是属性 getter）每键抛错，官方 0.17.4 的 LuaProcessor 出错即吞键
 >   （2026-11-20 引入，冒烟 mock 未覆盖）→ 改属性取值。
@@ -19,19 +19,32 @@
 >   记错码、C 行码错）：按本键入口码捕获。
 > - **`enabled: false` 仍加载模型**（账本镜像回填 `llm_prep` 后触发
 >   prepare）：`trigger_prepare` 读 `enabled`。
+> - **整句方案 algebra 音节编码投影（通用，非单方案特调）**：pdsp_zj 等用
+>   `speller/algebra` 转换音节编码的方案，插件 beam 的音节格此前靠码形串匹配
+>   词典规范读音，拿不到 prism 的「输入码→规范读音」映射 → 整句无 LLM 句。
+>   新增 `cpp/llm_algebra.{h,cc}`（读方案已解析的
+>   `build/<id>.schema.yaml` 的 `speller/algebra`，复刻 librime
+>   `Projection::Apply(Script*)`：xform/derive/erase/abbrev/fuzz/xlit、
+>   捕获/交替/量词/前瞻后顾/`\L\U\E` 替换格式）；`llm_dict_lex` 产出
+>   「输入拼写→规范读音+类型」投影边表（缓存 v7，键含 algebra 规则指纹）；
+>   beam 自建音节格按投影边建边（trie 仍按规范读音，类型 0 正常 / 1 简拼 /
+>   2 模糊）。拼读双拼 117 条 xform、小鹤双拼、带调 terra 均通用；rime_ice/
+>   luna（纯 derive/abbrev，无 xform/xlit）不触发投影，保持编译期表零扰动。
 > - 安装器：`schema-add` / 剥离 / 重建判据共用 `$SOURCE_COMP_RX`，剥净源码版
 >   `- llm_filter` 与 `- llm_pkeys`（含行尾注释；此前漏剥 `llm_pkeys` → 每次
 >   建引擎报 `error creating processor`）；`model_path` 注释默认名改
 >   `chime12l-q4km.gguf`；`test_gui.ps1` 默认模型名与 bench 模型路径同步。
 > - 验证：沙箱无头打字（word/sent × pdsp / pdsp_zj / rime_ice / luna_pinyin，
->   另以源码版 `rime.dll` 1.17.0 作第二底座复跑）全部 rc=0、无 SEH；冒烟 17 项
->   断言全过（`beam_filter` 28/28、`cloud` 14/14、`pkeys` 30/30、
+>   另以源码版 `rime.dll` 1.17.0 作第二底座复跑）全部 rc=0、无 SEH；algebra
+>   投影实测 `pdsp_zj` 整句 `jntitiqjenblcm` → 今天天气真不错（100.0%）、
+>   67890（`KEY 6` 前缀 6 字 + 剩码重组、`KEY 0` 钳整句）、反引号精算提交；
+>   小鹤双拼 `jbtmtmqivfbuco`、带调 terra `jintiantianqizhenbucuo` 同过；
+>   冒烟 17 项断言全过（`beam_filter` 28/28、`cloud` 14/14、`pkeys` 30/30、
 >   `dict_lex` 13/13、`live_passthrough` 15/15、`sent_rank` 11/11 …）。
-> - DLL `a998716f`（6,182,400 B）；`llm_filter.lua` `d3b02ab5`；
+> - DLL `8a5c7df7`（6,267,904 B）；`llm_filter.lua` `385548e2`；
 >   `llm_processor.lua` `e567031d`；`install_plugin.ps1` `b6ab8377`。
-> - **已知边界**（未改，待定）：① pdsp_zj（2 码 + `terra_pinyin`）整句模式在
->   插件版**无 LLM 句**——插件 beam 的音节格靠码形串匹配词典读音，拿不到
->   prism 的「2 码→带调拼音」映射（源码版走引擎 RimeLattice）；② pdsp 受
+> - **已知边界**（未改，待定）：① algebra 正则支持常见子集（不支持的反向引用/
+>   条件组/命名组等使整条投影加载失败 → 回退不投影，保持旧行为）；② pdsp 受
 >   `max_code_length: 4` 顶屏限制，整句模式只能出 2 字词；③ 字词模式 CE 为逐
 >   token 求和，多 token 词（如 `zhenbucuo`→真不错）天然输给单字（两版同构的
 >   设计特性，单 token 词不受影响）；④ 模型缺失时每键重试加载、W 记

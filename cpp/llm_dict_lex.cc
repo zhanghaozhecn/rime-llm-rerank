@@ -615,7 +615,8 @@ bool Derive(const std::string &dict_path, const std::string &prior_path,
             const PriorTable &prior,
             const std::vector<std::string> &tok_text,
             const std::vector<std::vector<std::vector<std::string>>> &base,
-            LexResult *out, bool t2s) {
+            LexResult *out, bool t2s,
+            const rime_llm_algebra::Projection *alg) {
   if (!out) return false;
   *out = LexResult();
   out->dict_path = dict_path;
@@ -857,6 +858,45 @@ bool Derive(const std::string &dict_path, const std::string &prior_path,
       if (!base_syls.count(syl)) unknown++;
     out->unknown_syls_frac = (double)unknown / (double)derived_syls.size();
   }
+  // 2026-12-19 方案 speller/algebra 投影：为出现的每个规范音节算「输入
+  // 拼写 → 规范音节 + 类型」边（librime prism spelling→syllable 同源）。
+  // 换表判据维持规范读音统计口径（need_canonical）；含改写型规则（xform/
+  // xlit）的方案即使无调也投影（双拼类）。投影后拼写与规范读音全同 =
+  // 无实际变化 → applied=false（保持旧行为）。
+  if (alg && alg->loaded()) {
+    out->algebra_hash = alg->hash();
+    const bool need_canonical = !d.alpha_codes || d.toned_frac >= 0.01 ||
+                                out->unknown_syls_frac >= 0.1;
+    if (need_canonical || alg->has_conversion()) {
+      std::unordered_set<std::string> uniq;
+      for (const auto &e : out->entries)
+        for (const auto &sy : e.syls) uniq.insert(sy);
+      std::vector<rime_llm_beam::ProjEdge> pe;
+      bool changed = false;
+      auto beam_type = [](unsigned char t) -> uint8_t {
+        if (t == 2) return 1;  // 简拼
+        if (t == 1) return 2;  // 模糊
+        return 0;
+      };
+      for (const auto &s : uniq) {
+        std::vector<rime_llm_algebra::Spelling> vs;
+        alg->Apply(s, &vs);
+        for (const auto &sp : vs) {
+          if (sp.str.empty()) continue;
+          if (sp.str != s) changed = true;
+          rime_llm_beam::ProjEdge e;
+          e.spelling = sp.str;
+          e.canonical = s;
+          e.type = beam_type(sp.type);
+          pe.push_back(std::move(e));
+        }
+      }
+      if (changed && !pe.empty()) {
+        out->proj_edges = std::move(pe);
+        out->algebra_applied = true;
+      }
+    }
+  }
   out->seconds = std::chrono::duration<double>(
                      std::chrono::steady_clock::now() - t0).count();
   return true;
@@ -866,11 +906,12 @@ bool Derive(const std::string &dict_path, const std::string &prior_path,
 
 namespace {
 
+// v7 = 方案 speller/algebra 投影边表 + algebra 规则指纹（2026-12-19）；
 // v6 = 先验表签名 + 每条目 prior（2026-12-08：sentence_bias.tsv 读音偏置）；
 // v5 = t2s 开关（形码不做繁→简归一化）；v4 = 繁简归一化
 //（头附 T2S 表内容指纹，FNV-1a 32——表变（新 dll）旧缓存自动失效）。
 constexpr char kCacheMagic[12] = {'R', 'L', 'L', 'M', 'B', 'L',
-                                  'E', 'X', 'v', '6', '\0', '\0'};
+                                  'E', 'X', 'v', '7', '\0', '\0'};
 
 bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
 bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
@@ -897,6 +938,8 @@ bool SaveCache(const std::string &cache_path, const LexResult &res) {
   if (!f) return false;
   bool ok = wr(f, kCacheMagic, sizeof(kCacheMagic)) &&
             wr_num<uint32_t>(f, t2s_hash()) &&
+            wr_num<uint32_t>(f, res.algebra_hash) &&
+            wr_num<uint8_t>(f, (uint8_t)(res.algebra_applied ? 1 : 0)) &&
             wr_num<uint32_t>(f, res.n_vocab) &&
             wr_num<uint32_t>(f, (uint32_t)res.entries.size()) &&
             wr_num<uint32_t>(f, (uint32_t)res.covered) &&
@@ -931,6 +974,12 @@ bool SaveCache(const std::string &cache_path, const LexResult &res) {
     for (const auto &syl : e.syls)
       ok = ok && wr_str(f, syl);
   }
+  if (ok) ok = wr_num<uint32_t>(f, (uint32_t)res.proj_edges.size());
+  for (const auto &pe : res.proj_edges) {
+    if (!ok) break;
+    ok = wr_str(f, pe.spelling) && wr_str(f, pe.canonical) &&
+         wr_num<uint8_t>(f, pe.type);
+  }
   fclose(f);
   if (!ok) remove(cache_path.c_str());
   return ok;
@@ -939,7 +988,8 @@ bool SaveCache(const std::string &cache_path, const LexResult &res) {
 bool LoadCache(const std::string &cache_path,
                const std::string &dict_path_expect,
                const std::string &prior_path_expect, unsigned n_vocab_expect,
-               LexResult *out, bool t2s_expect) {
+               LexResult *out, bool t2s_expect,
+               uint32_t algebra_hash_expect) {
   if (!out) return false;
   FILE *f = fopen(cache_path.c_str(), "rb");
   if (!f) return false;
@@ -948,7 +998,8 @@ bool LoadCache(const std::string &cache_path,
     return false;
   };
   char magic[12];
-  uint32_t t2s_sig = 0;
+  uint32_t t2s_sig = 0, alg_hash = 0;
+  uint8_t alg_applied = 0;
   uint32_t n_vocab = 0, n_entries = 0;
   uint32_t covered = 0, cjk = 0, word_hits = 0, base_filtered = 0;
   uint32_t prior_hits = 0;
@@ -961,6 +1012,7 @@ bool LoadCache(const std::string &cache_path,
   if (!rd(f, magic, sizeof(magic)) ||
       memcmp(magic, kCacheMagic, sizeof(magic)) != 0 ||
       !rd_num<uint32_t>(f, &t2s_sig) || t2s_sig != t2s_hash() ||
+      !rd_num<uint32_t>(f, &alg_hash) || !rd_num<uint8_t>(f, &alg_applied) ||
       !rd_num<uint32_t>(f, &n_vocab) ||
       !rd_num<uint32_t>(f, &n_entries) ||
       !rd_num<uint32_t>(f, &covered) || !rd_num<uint32_t>(f, &cjk) ||
@@ -976,6 +1028,8 @@ bool LoadCache(const std::string &cache_path,
     return fail();
   // t2s 开关必须与本次期望一致（形码 = false）。
   if ((t2s_b != 0) != t2s_expect) return fail();
+  // algebra 规则指纹必须与当前方案一致（规则改了 = 重推导）。
+  if (alg_hash != algebra_hash_expect) return fail();
   uint32_t n_vols = 0;
   if (!rd_num<uint32_t>(f, &n_vols)) return fail();
   for (uint32_t i = 0; i < n_vols; i++) {
@@ -995,6 +1049,8 @@ bool LoadCache(const std::string &cache_path,
   r.base_filtered = (int)base_filtered;
   r.alpha_codes = alpha != 0;
   r.t2s = t2s_b != 0;
+  r.algebra_hash = alg_hash;
+  r.algebra_applied = alg_applied != 0;
   r.toned_frac = toned_frac;
   r.unknown_syls_frac = unknown_frac;
   r.seconds = seconds;
@@ -1020,6 +1076,21 @@ bool LoadCache(const std::string &cache_path,
     for (uint8_t k = 0; k < ns; k++)
       if (!rd_str(f, &e.syls[k])) return fail();
     r.entries.push_back(std::move(e));
+  }
+  {
+    uint32_t n_pe = 0;
+    if (!rd_num<uint32_t>(f, &n_pe)) return fail();
+    if (n_pe > 1000000u) return fail();
+    r.proj_edges.reserve(n_pe);
+    for (uint32_t i = 0; i < n_pe; i++) {
+      rime_llm_beam::ProjEdge pe;
+      uint8_t ty = 0;
+      if (!rd_str(f, &pe.spelling) || !rd_str(f, &pe.canonical) ||
+          !rd_num<uint8_t>(f, &ty))
+        return fail();
+      pe.type = ty;
+      r.proj_edges.push_back(std::move(pe));
+    }
   }
   fclose(f);
   // 缓存键：词典路径一致 + 该文件 mtime/size 未变 + 词表尺寸一致，任一

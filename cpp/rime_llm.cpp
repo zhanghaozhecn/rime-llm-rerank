@@ -4660,6 +4660,10 @@ int lua_dict_lex(lua_State *L) {
   // 的 图/帆/峰）。lua 侧已传空串，这里再兜一层。
   const char *prior_path =
       xingma ? "" : luaL_optstring(L, 4, "");
+  // 方案 schema 路径（2026-12-19 speller/algebra 投影）：第 5 参（可空；
+  // 空/文件不可解析/规则不支持 = 不投影，保持旧行为）。形码忽略。
+  const char *schema_path =
+      xingma ? "" : luaL_optstring(L, 5, "");
   if (!g_loaded.load() || !dict_path || !dict_path[0]) {
     lua_pushnil(L);
     return 1;
@@ -4667,6 +4671,9 @@ int lua_dict_lex(lua_State *L) {
   rime_llm_dict_lex::PriorTable prior;
   if (prior_path && prior_path[0])
     rime_llm_dict_lex::LoadPriorTable(prior_path, &prior);
+  rime_llm_algebra::Projection alg;
+  if (schema_path && schema_path[0]) alg.LoadSchema(schema_path);
+  const uint32_t alg_hash = alg.hash();
   unsigned nv_expect = 0;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -4675,14 +4682,14 @@ int lua_dict_lex(lua_State *L) {
   rime_llm_dict_lex::LexResult res;
   bool ok = nv_expect && cache_path[0] &&
             rime_llm_dict_lex::LoadCache(cache_path, dict_path, prior_path,
-                                         nv_expect, &res, t2s);
+                                         nv_expect, &res, t2s, alg_hash);
   if (!ok) {
     // 推导源快照（短持锁拷贝）；推导与建 trie 都在推理锁外。
     std::vector<std::string> texts;
     std::vector<std::vector<std::vector<std::string>>> base;
     rime_llm_beam::Beam::Instance().SnapshotForLex(&texts, &base);
     ok = rime_llm_dict_lex::Derive(dict_path, prior_path, prior, texts, base,
-                                   &res, t2s);
+                                   &res, t2s, &alg);
     if (ok && cache_path[0])
       rime_llm_dict_lex::SaveCache(cache_path, res);
   }
@@ -4693,8 +4700,10 @@ int lua_dict_lex(lua_State *L) {
   // 自动换表判据（2026-12-04）：非字母码（异形码）∨ 显著带调（terra 类）
   // ∨ 推导音节大量逸出编译期音节集（形码/方言异体系）→ 换表；否则（luna
   // 类无调全拼）保持编译期表——若此前换过别方案词典（F4 切回），还原。
+  // 2026-12-19：方案 speller/algebra 投影生效（如双拼/拼读双拼）同样换表
+  //（拼写=输入码形，trie 仍按规范读音建，自建格按投影边表建边）。
   const bool need = !res.alpha_codes || res.toned_frac >= 0.01 ||
-                    res.unknown_syls_frac >= 0.1;
+                    res.unknown_syls_frac >= 0.1 || res.algebra_applied;
   char buf[512];
   if (k_mode < 0 && !need) {
     bool was_applied = false;
@@ -4728,17 +4737,19 @@ int lua_dict_lex(lua_State *L) {
     lua_pushstring(L, buf);
     return 1;
   }
-  if (rime_llm_beam::Beam::Instance().ApplyLex(res.entries)) {
+  if (rime_llm_beam::Beam::Instance().ApplyLex(
+          res.entries, res.algebra_applied, &res.proj_edges)) {
     {
       std::lock_guard<std::mutex> lk(g_lex_mu);
       g_lex_applied = dict_path;
     }
     snprintf(buf, sizeof(buf),
              "applied covered=%d/%d word=%d entries=%zu prior=%d alpha=%d "
-             "toned=%.2f unknown_syls=%.2f %.0fms",
+             "toned=%.2f unknown_syls=%.2f alg=%d proj=%zu %.0fms",
              res.covered, res.cjk_tokens, res.word_hits, res.entries.size(),
              res.prior_hits, (int)res.alpha_codes, res.toned_frac,
-             res.unknown_syls_frac, res.seconds * 1000.0);
+             res.unknown_syls_frac, (int)res.algebra_applied,
+             res.proj_edges.size(), res.seconds * 1000.0);
     lua_pushstring(L, buf);
   } else {
     lua_pushstring(L, "apply rejected");

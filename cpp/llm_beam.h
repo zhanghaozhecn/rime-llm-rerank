@@ -140,6 +140,16 @@ struct LexEntry {
   float prior = 0.0f;
 };
 
+// 2026-12-19 方案 speller/algebra 投影边：输入拼写 → 规范音节（trie 键）。
+// 插件版无 RimeLattice；algebra 方案（拼读双拼/双拼/带调等）由 llm_dict_lex
+// 注入本表，beam 自建音节格按「输入码子串 → 规范音节」建边（与 librime
+// prism 的 spelling→syllable 映射同源，trie 仍按规范读音建）。
+struct ProjEdge {
+  std::string spelling;   // 用户可输入拼写（如 jn / vs / jin）
+  std::string canonical;  // 词典规范读音（trie 键，如 jin1）
+  uint8_t type = 0;       // beam 边类型：0 正常 / 1 简拼 / 2 模糊
+};
+
 class Beam {
  public:
   static Beam &Instance();
@@ -221,7 +231,11 @@ class Beam {
   //（纯 CPU，几十 ms），ctx 锁内换指针 + 重置增量状态缓存（KV seq 复用/
   // pos_hyps 快照跨读音表不可信）。失败（空表/未就绪）返回 false，现表
   // 保持不变。
-  bool ApplyLex(const std::vector<LexEntry> &entries);
+  // algebra_lex = 本次换表来自方案 speller/algebra 投影；proj = 输入拼写 →
+  // 规范音节边表（拼写即用户输入码形，已含方案声明的简拼/派生；自建格
+  // 按 proj 建边，不再合成首字母简拼边）。
+  bool ApplyLex(const std::vector<LexEntry> &entries, bool algebra_lex = false,
+                const std::vector<ProjEdge> *proj = nullptr);
 
   // 只覆盖先验、不换表（2026-12-08，源码版同构）：全拼类方案判据不过、
   // 保持编译期读音表时，按 (音节路径,tid) 覆盖 trie 先验。trie 结构与
