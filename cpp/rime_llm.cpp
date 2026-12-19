@@ -2641,9 +2641,9 @@ static const int g_cloud_quiet_ms = [] {
 }();
 static const double g_cloud_deadline_ms = [] {
   const char *e = getenv("RIME_LLM_CLOUD_DEADLINE_MS");
-  if (!e || !*e) return 700.0;
+  if (!e || !*e) return 1000.0;
   double v = atof(e);
-  return (v >= 50.0 && v <= 5000.0) ? v : 700.0;
+  return (v >= 50.0 && v <= 5000.0) ? v : 1000.0;
 }();
 
 // ── 独立提示条（分层小窗，样式复用 weasel.yaml 候选窗样式）──────────────
