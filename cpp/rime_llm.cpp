@@ -54,6 +54,10 @@ extern "C" {
 // 同构；插件版无 RimeLattice，自建全拼 + 简拼音节格）
 #include "llm_beam.h"
 #include "llm_ctx_common.h"
+// 光标上文：Edit/RichEdit 快通道（纯 Win32 读焦点控件）+ 快照证据链一致性门
+// （2026-12-22，两个纯逻辑头可被探针/单测直接包含）
+#include "llm_ctx_editread.h"
+#include "llm_ctx_evidence.h"
 
 // 方案词典自动读音推导（2026-12-04 同步，与源码版同文件；推导入口由
 // lua 传路径——插件 DLL 不链接 rime api）
@@ -380,9 +384,11 @@ static void live_broadcast(const std::string &line) {
 }
 
 // ============================================================
-// 光标上文旁路（2026-09-10 插件版全功能：三层上文的前两层）
+// 光标上文旁路（2026-09-10 插件版全功能；2026-12-22 起四层上文的前三层）
 //   COM = Word/WPS 文字文档模型（前台 OpusApp 门控；Kwps→Word 双 ProGID，
 //         WPS 双注册 Word CLSID 但以文档打开为条件，Kwps 优先无歧义）
+//   EDIT = 前台焦点 Edit/RichEdit 控件经系统封送消息直读（2026-12-22 快通道，
+//         ~1ms；经典 Win32 编辑框/记事本等，命中即不再走 UIA）
 //   UIA = UIA TextPattern 焦点元素前文（通用现代应用：Chromium 系/记事本
 //         实测 8-13ms；读的是"当时焦点元素"，消费时校验前台进程一致）
 //   历史 = lua 侧 commit_history 兜底（llm_processor.get_context）
@@ -393,6 +399,10 @@ static void live_broadcast(const std::string &line) {
 // 经 edit_reset 先失效再 kick（2026-09-12 信号层统一——快照制对非
 // commit 编辑事件原本是盲区，旧快照 2.5s 新鲜窗内冒充真文）。
 // lua 调用线程经 mutex 快照消费，COM/UIA 调用绝不在按键同步路径。
+// 证据链一致性门（2026-12-22，llm_ctx_evidence.h）：commit 时登记提交文本，
+// pick 采信任一快照前核对「快照含提交尾部」——不含且快照采于提交后
+// 600ms 内 = 宿主慢半拍/串档 → 拒用落历史；不含但采于宽限外 = 外部改动
+// → 以快照为准重定基。编辑键/点击/切窗与 lua reset_history 同步清链。
 // ============================================================
 // 前向声明：快照发布后触发预解码（定义见 prepare 之后）
 static void prepare_from_published_text(const std::string & text);
@@ -412,10 +422,16 @@ static std::mutex g_mu;
 static std::string g_com_text;                 // UTF-8
 static unsigned long long g_com_stamp = 0;
 static std::wstring g_com_title;               // 发布时的前台标题（消费端指纹）
+static std::string g_ed_text;                  // UTF-8（Edit/RichEdit 快通道）
+static unsigned long long g_ed_stamp = 0;
+static DWORD g_ed_pid = 0;                     // 快照来源控件进程
+static HWND g_ed_ctrl = nullptr;               // 快照来源焦点控件（字段级指纹）
 static std::string g_uia_text;                 // UTF-8
 static unsigned long long g_uia_stamp = 0;
 static DWORD g_uia_pid = 0;                    // 快照来源焦点元素进程
 static std::wstring g_uia_title;               // 发布时的前台标题（消费端指纹）
+static ctxev::Evidence g_ev;                   // 证据链（g_mu 保护）
+static unsigned long long g_ev_log_ms = 0;     // 拒用日志限频
 
 static std::mutex g_cv_mu;
 static std::condition_variable g_cv;
@@ -803,8 +819,9 @@ static void thread_proc() {
     bool has_kwpp = SUCCEEDED(CLSIDFromProgID(L"KWPP.Application",
                                               &clsid_kwpp));
     if (!uia_ok && !has_kwps && !has_kwpp) {
-        CoUninitialize();  // 与 CoInitializeEx 配对（无任何通道，极罕见）
-        return;
+        // 2026-12-22：不再因无 COM/UIA 通道而退出线程——Edit/RichEdit 快通道
+        // 不依赖两者（极罕见：无 WPS 且 UIA 创建失败的机器仍可有快通道）
+        log_msg("ctx probe: no COM/UIA channel, edit fast channel only");
     }
 
     // 双组件持久附着 + 探读（2026-09-11 串档修复）：WPS 统一标签页的框架
@@ -817,6 +834,7 @@ static void thread_proc() {
     IDispatch * app_w = nullptr;  // Kwps.Application（文字）
     IDispatch * app_p = nullptr;  // KWPP.Application（演示）
     bool logged_w = false, logged_p = false;
+    bool logged_edit = false;     // 快通道首次命中记一次日志
     bool com_pending = true;  // 前台 Office 且未附着 → 500ms 快速重试
                               //（文档打开瞬间 WPS 才注册 ROT，缩短发现间隙；
                               //  成功即回 2s，开销仅微秒级 ROT 查询）
@@ -911,17 +929,25 @@ static void thread_proc() {
                         wchar_t wt[256] = {0};
                         HWND fh = GetForegroundWindow();
                         if (fh) GetWindowTextW(fh, wt, 256);
+                        unsigned long long stamp = GetTickCount64();
                         {
                             std::lock_guard<std::mutex> lk(g_mu);
                             g_com_text = txt;
-                            g_com_stamp = GetTickCount64();
+                            g_com_stamp = stamp;
                             g_com_title = wt;  // 消费端指纹：标题变=切标签/切窗
                             published = true;
                         }
                         // 新鲜快照已发布：若本次刷新由 commit 触发（kick 带 1），
-                        // 立刻用**这份文本**预解码（与 score 同源，避免 miss）
-                        if (take_prep_after_publish())
-                            prepare_from_published_text(txt);
+                        // 立刻用**这份文本**预解码（与 score 同源，避免 miss）；
+                        // 证据链判慢半拍的快照不预热（pick 不会采信它）
+                        if (take_prep_after_publish()) {
+                            bool ev_ok;
+                            {
+                                std::lock_guard<std::mutex> lk(g_mu);
+                                ev_ok = g_ev.check(txt, stamp) != ctxev::STALE;
+                            }
+                            if (ev_ok) prepare_from_published_text(txt);
+                        }
                     } else if (r == ComRead::DEAD) {
                         bool & logged = is_p ? logged_p : logged_w;
                         if (logged) {
@@ -950,34 +976,75 @@ static void thread_proc() {
             com_pending = (fg != OfficeKind::NONE) && !app_w && !app_p;
         }
 
-        // UIA：读当前焦点元素（不限前台是谁——消费时校验进程一致）。
+        // Edit/RichEdit 快通道 + UIA：先直读前台焦点 Edit/RichEdit（系统封送
+        // 三条消息 ~1ms，无 COM/无障碍依赖；经典 Win32 编辑框、记事本等），
+        // 命中即不再走 UIA（同一焦点元素重复读，且快通道读到的是控件真文）；
+        // 未命中再 UIA 读当前焦点元素（不限前台是谁——消费时校验进程一致）。
         // 打字活跃期（最近 3s 内有 kick）暂停周期读：动态内容应用（终端
         // 状态行时间戳等）的周期刷新令快照文本抖动 → prepare/score 双双
         // 失配 + 推理锁竞争（真机实测 150-215ms 长尾，2026-09-11）；
         // kick 读已覆盖上屏后的更新需求，打字期间快照保持稳定。
-        if (uia_ok && (woken_by_kick ||
-                       GetTickCount64() - g_last_kick_ms.load() > 3000)) {
+        if (woken_by_kick ||
+            GetTickCount64() - g_last_kick_ms.load() > 3000) {
             std::string txt;
             DWORD pid = 0;
-            if (uia_read(uia, txt, pid)) {
+            const char * ch = nullptr;
+            unsigned long long stamp = GetTickCount64();
+            ctxedit::Result er;
+            if (ctxedit::read(er)) {
+                ch = "edit";
+                txt = er.text;
+                pid = er.pid;
+                std::lock_guard<std::mutex> lk(g_mu);
+                g_ed_text = txt;
+                g_ed_stamp = stamp;
+                g_ed_pid = pid;
+                g_ed_ctrl = er.ctrl;   // 消费端字段级指纹：焦点换控件即拒旧
+                g_uia_text.clear();
+                g_uia_stamp = 0;
+                g_uia_pid = 0;
+                g_uia_title.clear();
+                if (!logged_edit) {
+                    log_msg("ctx probe: edit fast channel hit (pid=%lu)",
+                            (unsigned long)pid);
+                    logged_edit = true;
+                }
+            } else if (uia_ok && uia_read(uia, txt, pid)) {
+                ch = "uia";
                 wchar_t ut[256] = {0};
                 HWND ufh = GetForegroundWindow();
                 if (ufh) GetWindowTextW(ufh, ut, 256);
-                {
-                    std::lock_guard<std::mutex> lk(g_mu);
-                    g_uia_text = txt;
-                    g_uia_stamp = GetTickCount64();
-                    g_uia_pid = pid;
-                    g_uia_title = ut;  // 消费端指纹：同进程多窗/标签切换即变
-                }
-                if (take_prep_after_publish())
-                    prepare_from_published_text(txt);
+                std::lock_guard<std::mutex> lk(g_mu);
+                g_uia_text = txt;
+                g_uia_stamp = stamp;
+                g_uia_pid = pid;
+                g_uia_title = ut;  // 消费端指纹：同进程多窗/标签切换即变
+                g_ed_text.clear();
+                g_ed_stamp = 0;
+                g_ed_pid = 0;
+                g_ed_ctrl = nullptr;
             } else {
                 std::lock_guard<std::mutex> lk(g_mu);
                 g_uia_text.clear();
                 g_uia_stamp = 0;
                 g_uia_pid = 0;
                 g_uia_title.clear();
+                g_ed_text.clear();
+                g_ed_stamp = 0;
+                g_ed_pid = 0;
+                g_ed_ctrl = nullptr;
+            }
+            if (ch) {
+                // 快照刷新后预解码（commit kick 带 1）：与 pick 采信同门——
+                // 证据链判慢半拍的快照不预热
+                if (take_prep_after_publish()) {
+                    bool ev_ok;
+                    {
+                        std::lock_guard<std::mutex> lk(g_mu);
+                        ev_ok = g_ev.check(txt, stamp) != ctxev::STALE;
+                    }
+                    if (ev_ok) prepare_from_published_text(txt);
+                }
             }
         }
     }
@@ -1006,18 +1073,51 @@ static void edit_reset() {
         g_com_text.clear();
         g_com_stamp = 0;
         g_com_title.clear();
+        g_ed_text.clear();
+        g_ed_stamp = 0;
+        g_ed_pid = 0;
+        g_ed_ctrl = nullptr;
         g_uia_text.clear();
         g_uia_stamp = 0;
         g_uia_pid = 0;
         g_uia_title.clear();
+        // 证据链与 lua reset_history 同步清空（编辑键/点击分支两者成对调用）
+        g_ev.clear();
     }
     kick();
 }
 
-// lua 调用线程消费：三层前两层判定（历史兜底由 lua 侧完成）。
-// 返回 true 时 text/src 有效（src = "com" | "uia"）。
+// 证据链拒用日志（限频 2s：pick 每键调用，持续不一致时不刷屏）
+static void evidence_reject_log(const char * ch, unsigned long long now) {
+    if (now - g_ev_log_ms < 2000) return;
+    g_ev_log_ms = now;
+    log_msg("ctx: evidence reject ch=%s (snapshot lacks committed tail, "
+            "fall back to history)", ch);
+}
+
+// lua 调用线程消费：四层上文的前三层判定（历史兜底由 lua 侧完成）。
+// 返回 true 时 text/src 有效（src = "edit" | "com" | "uia"）。
+// 次序：Edit 快通道（焦点控件指纹）→ COM（前台 Office）→ UIA。任一通道
+// 通过自身指纹后还要过证据链一致性门；被拒则继续看下一通道。
 static bool pick(std::string & text, const char *& src) {
     unsigned long long now = GetTickCount64();
+    const char * rejected = nullptr;
+    // Edit/RichEdit 快通道：焦点控件仍是快照来源控件（字段级指纹——同窗
+    // Tab 换字段、切窗即刻失效，pid/标题指纹做不到）+ 新鲜 + 进程一致
+    {
+        HWND ctrl = ctxedit::focused_control();
+        DWORD fgpid = foreground_pid();
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_ed_stamp && now - g_ed_stamp <= 2500 && !g_ed_text.empty() &&
+            g_ed_ctrl && g_ed_ctrl == ctrl && g_ed_pid == fgpid) {
+            if (g_ev.check(g_ed_text, g_ed_stamp) != ctxev::STALE) {
+                text = g_ed_text;
+                src = "edit";
+                return true;
+            }
+            rejected = "edit";
+        }
+    }
     if (foreground_office() != OfficeKind::NONE) {
         // 标题指纹：发布后前台标题变了（WPS 切标签/切窗即换标题）→ 旧快照
         // 属于旧标签，拒用——挡住 ≤2s 轮询间隙的串档（commit kick 会立刻
@@ -1029,9 +1129,12 @@ static bool pick(std::string & text, const char *& src) {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_com_stamp && now - g_com_stamp <= 2500 && !g_com_text.empty() &&
             (title_ok || g_com_title.empty() || g_com_title == t)) {
-            text = g_com_text;
-            src = "com";
-            return true;
+            if (g_ev.check(g_com_text, g_com_stamp) != ctxev::STALE) {
+                text = g_com_text;
+                src = "com";
+                return true;
+            }
+            rejected = "com";
         }
     }
     {
@@ -1047,11 +1150,15 @@ static bool pick(std::string & text, const char *& src) {
         if (g_uia_stamp && now - g_uia_stamp <= 2500 && !g_uia_text.empty() &&
             g_uia_pid != 0 && g_uia_pid == fg &&
             (title_ok || g_uia_title.empty() || g_uia_title == t)) {
-            text = g_uia_text;
-            src = "uia";
-            return true;
+            if (g_ev.check(g_uia_text, g_uia_stamp) != ctxev::STALE) {
+                text = g_uia_text;
+                src = "uia";
+                return true;
+            }
+            if (!rejected) rejected = "uia";
         }
     }
+    if (rejected) evidence_reject_log(rejected, now);
     return false;
 }
 
@@ -3648,6 +3755,15 @@ static int lua_prepare(lua_State * L) {
 // 下一键的 ensure_ctx_kv 直接命中（S1≈0）；预测错（外部编辑）由下一窗
 // 的实际上文自动纠正，最多白做一次 prefill。
 static int lua_plan_commit(lua_State * L) {
+    // 证据链入链（2026-12-22）：提交文本 = 上文快照的证据（lua 侧
+    // commit_history 同源），先于下方一切早退登记——未加载/首词同样入链
+    {
+        const char * raw = luaL_optstring(L, 1, "");
+        if (raw && *raw && !strip_ws(raw).empty()) {
+            std::lock_guard<std::mutex> lk(ctxlink::g_mu);
+            ctxlink::g_ev.append(raw, GetTickCount64());
+        }
+    }
     if (!g_loaded.load()) {
         lua_pushboolean(L, 0);
         return 1;
@@ -3887,10 +4003,10 @@ static int lua_is_ready(lua_State * L) {
     return 1;
 }
 
-// 光标上文（三层前两层，2026-09-10）：成功返回 (text, "com"|"uia")，
+// 光标上文（四层上文的前三层，2026-09-10）：成功返回 (text, "edit"|"com"|"uia")，
 // 无可用快照返回 nil —— lua 侧回落 commit_history。
-// COM/UIA 调用全部在后台线程（本函数只读 mutex 快照 + 前台窗口判定，
-// 按键路径零阻塞）
+// COM/UIA/Edit 调用全部在后台线程（本函数只读 mutex 快照 + 前台窗口/焦点
+// 控件判定，按键路径零阻塞）。2026-12-22 起快照须过证据链一致性门。
 static int lua_llm_context(lua_State * L) {
     ctxlink::ensure_started();
     std::string text;
@@ -3942,6 +4058,11 @@ static int lua_fg_changed(lua_State * L) {
                     (cur_pid != last_pid || cur_hwnd != last_hwnd));
     last_pid = cur_pid;
     last_hwnd = cur_hwnd;
+    // 切窗 = lua 侧 reset_history（processor 同分支）→ 证据链同步清空
+    if (changed) {
+        std::lock_guard<std::mutex> lk(ctxlink::g_mu);
+        ctxlink::g_ev.clear();
+    }
     lua_pushboolean(L, changed ? 1 : 0);
     return 1;
 }

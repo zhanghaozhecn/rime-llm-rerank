@@ -10,7 +10,8 @@
                                                        自 2026-11-16 不再显示）
    L|HH:MM:SS|input|cache|src|ctx|tick|ms|ready|n|prep|ctx_used
                                                        每次触发评分的调用头
-                                                       （ctx=完整去空白上文；src ∈ tsf/com/uia/rime；
+                                                       （ctx=完整去空白上文；src ∈ tsf/com/uia/edit/rime
+                                                        （edit=插件版 Edit/RichEdit 快通道，2026-12-22）；
                                                         prep=KV 预解命中；n=候选数（协议保留不显示）；
                                                         v4 尾字段 ctx_used=推理用尾部，查看器灰显
                                                         其余前缀——缺字段不灰显；n_seen 字段
