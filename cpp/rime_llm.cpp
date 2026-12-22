@@ -9,11 +9,13 @@
 #include <windows.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <oleacc.h>  // OBJID_NATIVEOM / ObjectFromLresult
 // UIA 客户端接口（IUIAutomationTextPattern 等）在 Client.h，TextUnit 枚举在 Core.h
 #include <UIAutomationClient.h>
 #include <UIAutomationCore.h>
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "oleacc.lib")     // ObjectFromLresult：Office 文档窗口绑定附着（NATIVEOM）
 #pragma comment(lib, "UIAutomationCore.lib")
 
 extern "C" {
@@ -385,8 +387,14 @@ static void live_broadcast(const std::string &line) {
 
 // ============================================================
 // 光标上文旁路（2026-09-10 插件版全功能；2026-12-22 起四层上文的前三层）
-//   COM = Word/WPS 文字文档模型（前台 OpusApp 门控；Kwps→Word 双 ProGID，
-//         WPS 双注册 Word CLSID 但以文档打开为条件，Kwps 优先无歧义）
+//   COM = Word/WPS 文字、PowerPoint/WPS 演示的文档模型（前台 OpusApp /
+//         PPTFrameClass|PP12FrameClass 门控）。文字：焦点文档视图窗口
+//         （_WwG）绑定附着优先（WM_GETOBJECT+OBJID_NATIVEOM，本机实测 Word
+//         365 与 WPS 12.1 均支持；正常启动的 Word 失焦前不注册 ROT——
+//         KB238610，ROT 附着在「开文档即打」的主场景恒失败），Kwps→
+//         Word.Application、KWPP→PowerPoint.Application 双 ProGID ROT 附着
+//         兜底；两家身份按前台进程映像名区分（WINWORD/POWERPNT vs wps），
+//         微软家族另以 Application.Path == 前台进程目录做严格确认。
 //   EDIT = 前台焦点 Edit/RichEdit 控件经系统封送消息直读（2026-12-22 快通道，
 //         ~1ms；经典 Win32 编辑框/记事本等，命中即不再走 UIA）
 //   UIA = UIA TextPattern 焦点元素前文（通用现代应用：Chromium 系/记事本
@@ -422,6 +430,7 @@ static std::mutex g_mu;
 static std::string g_com_text;                 // UTF-8
 static unsigned long long g_com_stamp = 0;
 static std::wstring g_com_title;               // 发布时的前台标题（消费端指纹）
+static HWND g_com_ctrl = nullptr;              // 窗口绑定快照的来源文档视图（字段级指纹；ROT 快照为空）
 static std::string g_ed_text;                  // UTF-8（Edit/RichEdit 快通道）
 static unsigned long long g_ed_stamp = 0;
 static DWORD g_ed_pid = 0;                     // 快照来源控件进程
@@ -445,6 +454,9 @@ static std::atomic<unsigned long long> g_last_kick_ms{0};  // 打字活跃期判
 // "文字处理器 + 演示文档"。表格 XLMAIN（复刻 Excel）刻意不含——单元格
 // 编辑态 COM 盲区（Office 系通病：编辑态对象模型挂起、无 Selection.Start
 // 等价物），输入法打字恰在盲区，落 UIA/历史兜底。候选窗不抢前台。
+// 2026-12-22：PowerPoint 2016/365 主窗口类名实为 PPTFrameClass（本机
+// Office 16.0.20625 实测），旧门只认 PP12FrameClass → 新版 PowerPoint 从未
+// 进过 Office 门（COM/UIA 皆不触发）；两个类名并存兼容 2010-2013。
 enum class OfficeKind { NONE, WRITER, PPT };
 static OfficeKind foreground_office() {
     HWND fg = GetForegroundWindow();
@@ -452,7 +464,9 @@ static OfficeKind foreground_office() {
     wchar_t cls[64];
     if (GetClassNameW(fg, cls, 64) <= 0) return OfficeKind::NONE;
     if (wcscmp(cls, L"OpusApp") == 0) return OfficeKind::WRITER;
-    if (wcscmp(cls, L"PP12FrameClass") == 0) return OfficeKind::PPT;
+    if (wcscmp(cls, L"PP12FrameClass") == 0 ||
+        wcscmp(cls, L"PPTFrameClass") == 0)
+        return OfficeKind::PPT;
     return OfficeKind::NONE;
 }
 static DWORD foreground_pid() {
@@ -460,6 +474,81 @@ static DWORD foreground_pid() {
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
     return pid;
+}
+
+// ---- 两家身份（2026-12-22，微软 Office COM 旁路）----
+// OpusApp / PP12|PPTFrameClass 类名同属微软与 WPS 两家，附着成败、
+// Application.Name（WPS 也报 "Microsoft Word"）都不是身份判据；进程映像
+// 名才是硬判据（WINWORD/POWERPNT vs wps/wpp）。前台进程映像取不到
+//（提权宿主等）= UNKNOWN → 读序回落「先 WPS 后微软（严格确认）」。
+enum class Vendor { MS, WPS, UNKNOWN };
+static std::wstring process_image_lower(DWORD pid) {
+    std::wstring out;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return out;
+    wchar_t buf[1024];
+    DWORD n = (DWORD)(sizeof(buf) / sizeof(buf[0]));
+    if (QueryFullProcessImageNameW(h, 0, buf, &n) && n < 1024) {
+        out.assign(buf, n);
+        std::transform(out.begin(), out.end(), out.begin(), towlower);
+    }
+    CloseHandle(h);
+    return out;
+}
+static Vendor vendor_of_image(const std::wstring & img) {
+    size_t slash = img.find_last_of(L"\\/");
+    std::wstring name = img.substr(slash == std::wstring::npos ? 0 : slash + 1);
+    if (name == L"winword.exe" || name == L"powerpnt.exe") return Vendor::MS;
+    if (name == L"wps.exe" || name == L"wpp.exe") return Vendor::WPS;
+    return Vendor::UNKNOWN;
+}
+// 应用目录 == 前台进程映像目录（微软家族的严格身份确认：WPS 兼容模式可把
+// Word CLSID 注册成自家服务器，ROT 附着可能拿到 WPS 对象；Application.Path
+// 与前台进程目录不可能跨应用相等）
+static bool path_is_fg_dir(const std::wstring & app_path,
+                           const std::wstring & img) {
+    if (app_path.empty() || img.empty()) return false;
+    size_t slash = img.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return false;
+    return img.compare(0, slash, app_path) == 0;
+}
+
+// ---- 文字文档视图的窗口绑定附着（2026-12-22）----
+// 焦点控件为 _WwG（Word/WPS 文字的文档视图窗口，输入法打字处）时，直接向
+// 它发 WM_GETOBJECT+OBJID_NATIVEOM 取该视图自己的 Window 对象：
+//   - 不依赖 ROT（正常启动的 Word 失焦前不注册——本机实测
+//     GetActiveObject(Word.Application) = MK_E_UNAVAILABLE）；
+//   - 对象绑定到具体窗口 = 天然就是活动标签/活动文档的视图，统一标签页
+//     串档/跨进程标签切换的重附启发式都不再需要；
+//   - 视图句柄即字段级指纹（与 Edit 快通道同款），pick 时焦点换视图即拒旧。
+// WM_GETOBJECT 走 SendMessageTimeout（宿主卡死只超时）；LRESULT 是封送的
+// 接口引用，由 oleacc ObjectFromLresult 解包。Word 365 / WPS 12.1 实测均
+// 支持（附着 <1ms、读链 ~1.5ms）。
+// 超时取 1.5s：正常启动（带加载项）的 Word 首次 WM_GETOBJECT 实测可慢至
+// 300-930ms（之后的请求 <0.1ms）——首次附着通常在宿主进前台后的 500ms 快
+// 轮询里就完成，早于用户首键；失败退避见 thread_proc。
+static HWND focused_writer_view() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return nullptr;
+    HWND h = ctxedit::focused_control();
+    if (!h) return nullptr;
+    wchar_t cls[32];
+    if (!GetClassNameW(h, cls, 32) || wcscmp(cls, L"_WwG") != 0) return nullptr;
+    // 视图必须长在前台根窗口下（WPS 视图可属另一进程，根仍是前台框架窗）
+    if (GetAncestor(h, GA_ROOT) != fg) return nullptr;
+    return h;
+}
+static bool nativeom_window(HWND view, IDispatch ** win,
+                            unsigned timeout_ms = 1500) {
+    *win = nullptr;
+    DWORD_PTR res = 0;
+    if (!SendMessageTimeoutW(view, WM_GETOBJECT, 0, (LPARAM)OBJID_NATIVEOM,
+                             SMTO_BLOCK | SMTO_ABORTIFHUNG, timeout_ms, &res) ||
+        !res)
+        return false;
+    return SUCCEEDED(ObjectFromLresult((LRESULT)res, IID_IDispatch, 0,
+                                       (void **)win)) &&
+           *win;
 }
 
 // ---- COM 读链（源码版 llm_filter.cc comctx 同源）----
@@ -752,6 +841,127 @@ static ComRead ppt_read_chain(IDispatch * app, std::string & out,
     return res;
 }
 
+// 窗口绑定读链：win.Selection.Start → win.Document.Range(pos-64, pos).Text
+//（与 com_read_chain 同口径，只是对象来自具体视图窗口而非 Application）
+static ComRead nativeom_read(IDispatch * win, std::string & out) {
+    VARIANT vsel, vstart, vdoc, vrng, vtxt;
+    VariantInit(&vsel); VariantInit(&vstart); VariantInit(&vdoc);
+    VariantInit(&vrng); VariantInit(&vtxt);
+    auto vt_ok = [](const VARIANT & v) {
+        return v.vt == VT_DISPATCH && v.pdispVal;
+    };
+    auto by_hr = [](HRESULT hr) {
+        return (hr == DISP_E_EXCEPTION || hr == DISP_E_MEMBERNOTFOUND)
+                   ? ComRead::NO_DOC
+                   : ComRead::DEAD;
+    };
+    ComRead res = ComRead::OK;
+    do {
+        HRESULT hr;
+        if (FAILED(hr = disp_get(win, L"Selection", &vsel)) || !vt_ok(vsel)) {
+            res = by_hr(hr);
+            break;
+        }
+        if (FAILED(hr = disp_get(vsel.pdispVal, L"Start", &vstart)) ||
+            vstart.vt != VT_I4) {
+            res = by_hr(hr);
+            break;
+        }
+        if (FAILED(hr = disp_get(win, L"Document", &vdoc)) || !vt_ok(vdoc)) {
+            res = by_hr(hr);
+            break;
+        }
+        long pos = vstart.lVal;
+        long from = pos > 64 ? pos - 64 : 0;
+        VARIANT args[2];  // rgvark 反序：末参数 (pos) 在前
+        VariantInit(&args[0]); args[0].vt = VT_I4; args[0].lVal = pos;
+        VariantInit(&args[1]); args[1].vt = VT_I4; args[1].lVal = from;
+        DISPPARAMS dp;
+        ZeroMemory(&dp, sizeof(dp));
+        dp.rgvarg = args; dp.cArgs = 2;
+        if (FAILED(hr = disp_invoke(vdoc.pdispVal, L"Range",
+                                    DISPATCH_METHOD | DISPATCH_PROPERTYGET,
+                                    &dp, &vrng)) || !vt_ok(vrng)) {
+            res = by_hr(hr);
+            break;
+        }
+        if (FAILED(hr = disp_get(vrng.pdispVal, L"Text", &vtxt)) ||
+            vtxt.vt != VT_BSTR) {
+            res = by_hr(hr);
+            break;
+        }
+        bstr_to_utf8(vtxt.bstrVal, out);
+    } while (false);
+    VariantClear(&vsel); VariantClear(&vstart); VariantClear(&vdoc);
+    VariantClear(&vrng); VariantClear(&vtxt);
+    // 光标在文档头（或空文档）= 前文真空：不发布空快照（消费端只认非空），
+    // 按无文档处理落兜底路径
+    if (res == ComRead::OK && out.empty()) return ComRead::NO_DOC;
+    return res;
+}
+
+// ---- ROT 附着（家族兜底路径）----
+// apps[family][component]：family 0 = WPS（Kwps/KWPP，2026-09-11 起沿用），
+// 1 = 微软（Word.Application / PowerPoint.Application，2026-12-22 新增——
+// 当初因「共存双注册误附」撤掉的微软 ProgID 回落，现在由进程身份 +
+// Application.Path 严格确认兜住后恢复）。
+enum { FAM_WPS = 0, FAM_MS = 1, COMP_WRITER = 0, COMP_PPT = 1 };
+struct RotApp {
+    const wchar_t * progid;
+    CLSID clsid = {};
+    bool has = false;                   // ProgID 可解析（装了对应 Office）
+    IDispatch * app = nullptr;          // 持久附着（宿主退出 = DEAD 释放懒重附）
+    bool logged = false;
+    std::wstring path;                  // Application.Path（小写、去尾反斜杠）
+    unsigned long long retry_ms = 0;    // 附着失败退避到期时刻（0 = 可立即重试）
+};
+
+// ROT 附着。失败分类：MK_E_UNAVAILABLE 等「微秒级失败」= 宿主在但暂未注册
+//（文档打开瞬间才注册）→ 不退避，沿用 500ms 快试；RPC 层失败或耗时 >300ms
+//（正常启动的 Word 失焦前可留僵尸 ROT 项，本机实测 5s RPC 超时）→ 退避 30s：
+// 后台线程每轮被拖住数秒会饿死同轮的 Edit/UIA 快照。
+static bool rot_attach(RotApp & a) {
+    unsigned long long t0 = GetTickCount64();
+    IUnknown * punk = nullptr;
+    HRESULT hr = GetActiveObject(a.clsid, nullptr, &punk);
+    unsigned long long cost = GetTickCount64() - t0;
+    IDispatch * app = nullptr;
+    if (SUCCEEDED(hr) && punk) {
+        punk->QueryInterface(IID_IDispatch, (void **)&app);
+        punk->Release();
+    }
+    if (!app) {
+        if (cost > 300) a.retry_ms = GetTickCount64() + 30000;
+        return false;
+    }
+    a.app = app;
+    a.path.clear();
+    VARIANT vp;
+    VariantInit(&vp);
+    if (SUCCEEDED(disp_get(app, L"Path", &vp)) && vp.vt == VT_BSTR && vp.bstrVal) {
+        a.path = vp.bstrVal;
+        std::transform(a.path.begin(), a.path.end(), a.path.begin(), towlower);
+        while (!a.path.empty() && a.path.back() == L'\\') a.path.pop_back();
+    }
+    VariantClear(&vp);
+    if (!a.logged) {
+        log_msg("ctx probe: com attached (%ws)", a.progid);
+        a.logged = true;
+    }
+    return true;
+}
+static void rot_release(RotApp & a) {
+    if (a.logged) {
+        log_msg("ctx probe: office app gone, will re-attach (%ws)", a.progid);
+        a.logged = false;
+    }
+    if (a.app) {
+        a.app->Release();
+        a.app = nullptr;
+    }
+    a.path.clear();
+}
+
 // ---- UIA 读链（2026-09-11 瘦身：~10 个跨进程往返 → 6 个）----
 // 省法：①GetPattern 失败即无 TextPattern（去掉 IsTextPatternAvailable
 // 属性往返）；②selection range 直接 Clone 后把 Start 端点前移 64 字
@@ -808,32 +1018,32 @@ static void thread_proc() {
                                              CLSCTX_INPROC_SERVER,
                                              IID_IUIAutomation,
                                              (void **)&uia));
-    // 仅 WPS 系 ProgID（2026-09-11 定案）：COM 旁路只补 TSF/UIA 墙上唯一
-    // 缺口=WPS（微软 Word/PPT 的 TSF/UIA 完整，无需 COM）。类名二义由
-    // 附着成败天然消解：Kwps 附着成功=WPS 文字（用 COM）；失败=微软 Word
-    // 或无文档（落 UIA/历史）——Word/PPT 的 ProgID 回落已撤（共存双注册
-    // 误附风险随之归零）。
-    CLSID clsid_kwps, clsid_kwpp;
-    bool has_kwps = SUCCEEDED(CLSIDFromProgID(L"Kwps.Application",
-                                              &clsid_kwps));
-    bool has_kwpp = SUCCEEDED(CLSIDFromProgID(L"KWPP.Application",
-                                              &clsid_kwpp));
-    if (!uia_ok && !has_kwps && !has_kwpp) {
+    // COM 家族 ProgID 解析（WPS 系 2026-09-11 起；微软系 2026-12-22 恢复——见
+    // RotApp 注释）。文字主路不依赖 ProgID（窗口绑定附着），这里只决定兜底可用性
+    RotApp apps[2][2] = {
+        {{L"Kwps.Application"}, {L"KWPP.Application"}},
+        {{L"Word.Application"}, {L"PowerPoint.Application"}},
+    };
+    bool any_com = false;
+    for (auto & fam : apps)
+        for (auto & a : fam) {
+            a.has = SUCCEEDED(CLSIDFromProgID(a.progid, &a.clsid));
+            any_com = any_com || a.has;
+        }
+    if (!uia_ok && !any_com) {
         // 2026-12-22：不再因无 COM/UIA 通道而退出线程——Edit/RichEdit 快通道
         // 不依赖两者（极罕见：无 WPS 且 UIA 创建失败的机器仍可有快通道）
         log_msg("ctx probe: no COM/UIA channel, edit fast channel only");
     }
 
-    // 双组件持久附着 + 探读（2026-09-11 串档修复）：WPS 统一标签页的框架
-    // 类名不随活动标签组件变（真机实测演示标签激活仍 OpusApp），旧"前台
-    // 类名选单附着"设计失效——文字附着会一直读出文字文档全文冒充演示上
-    // 文。改为 Kwps/KWPP 双附着，每轮按"前台类型对位优先、另一组件兜底"
-    // 顺序读，由读链标题校验（TAB_IDLE）裁决哪个组件的活动文档才是当前
-    // 光标处。DEAD（宿主退出）单独释放该组件下轮懒重附；双双无产出 →
-    // 清缓存（消费端落 UIA/历史），未附着时 500ms 快速重试不变。
-    IDispatch * app_w = nullptr;  // Kwps.Application（文字）
-    IDispatch * app_p = nullptr;  // KWPP.Application（演示）
-    bool logged_w = false, logged_p = false;
+    // 文字窗口绑定附着（主路）：焦点文档视图 _WwG → Window 对象，按视图句柄缓存
+    HWND natom_hwnd = nullptr;
+    IDispatch * natom_win = nullptr;
+    bool natom_logged = false;
+    HWND natom_fail_hwnd = nullptr;          // 上次附着失败的视图（退避用）
+    unsigned long long natom_retry_ms = 0;
+    unsigned long long natom_backoff_ms = 2000;   // 失败退避（逐次翻倍封顶 30s）
+    unsigned long long natom_log_ms = 0;     // 读失败日志限频
     bool logged_edit = false;     // 快通道首次命中记一次日志
     bool com_pending = true;  // 前台 Office 且未附着 → 500ms 快速重试
                               //（文档打开瞬间 WPS 才注册 ROT，缩短发现间隙；
@@ -855,125 +1065,198 @@ static void thread_proc() {
 
         // COM：前台 Office 才读（读端门控省后台空转；切标签/切窗由发布
         // 标题指纹在消费端即刻拦截，kick/周期兜住换新）
-        if (has_kwps || has_kwpp) {
+        {
             OfficeKind fg = foreground_office();
-            if (fg != OfficeKind::NONE) {
-                // 文字附着先行：ActiveWindow.Hwnd 的视图窗口判定是活动
-                // 标签主信号（无文字文档时 UNKNOWN 回落名字校验）
-                if (has_kwps && !app_w) {
-                    IUnknown * punk = nullptr;
-                    if (SUCCEEDED(GetActiveObject(clsid_kwps, nullptr,
-                                                  &punk)) &&
-                        punk) {
-                        punk->QueryInterface(IID_IDispatch, (void **)&app_w);
-                        punk->Release();
-                        if (app_w && !logged_w) {
-                            log_msg("ctx probe: com attached (Kwps.Application)");
-                            logged_w = true;
-                        }
-                    }
-                }
-                TabActive wta = writer_tab_active(app_w);
-                if (wta == TabActive::NO && app_w) {
-                    // 跨进程标签切换重附（2026-09-11 四轮真机定案）：新建
-                    // 文档/演示标签各起新 wps.exe、各持帧窗口，仅活动标签
-                    // 所属进程的帧可见——旧附着实例的视图 root≠前台恒 NO。
-                    // 实测 GetActiveObject 返回最新激活实例（sees 跟随活动
-                    // 标签切换），重附一次即取到活动实例，仍 NO 才真非活动
-                    //（表格标签/他应用前台）。GetActiveObject 微秒级，每轮
-                    // 至多重附一次。
-                    app_w->Release();
-                    app_w = nullptr;
-                    if (has_kwps) {
-                        IUnknown * punk = nullptr;
-                        if (SUCCEEDED(GetActiveObject(clsid_kwps, nullptr,
-                                                      &punk)) &&
-                            punk) {
-                            punk->QueryInterface(IID_IDispatch,
-                                                 (void **)&app_w);
-                            punk->Release();
-                        }
-                    }
-                    wta = writer_tab_active(app_w);
-                }
-                OfficeKind order[2] = {
-                    fg, (fg == OfficeKind::WRITER) ? OfficeKind::PPT
-                                                   : OfficeKind::WRITER};
-                bool published = false;
-                for (int i = 0; i < 2 && !published; i++) {
-                    bool is_p = (order[i] == OfficeKind::PPT);
-                    if (is_p ? !has_kwpp : !has_kwps) continue;
-                    IDispatch *& app = is_p ? app_p : app_w;
-                    bool & logged = is_p ? logged_p : logged_w;
-                    if (!app) {
-                        IUnknown * punk = nullptr;
-                        if (SUCCEEDED(GetActiveObject(
-                                is_p ? clsid_kwpp : clsid_kwps, nullptr,
-                                &punk)) &&
-                            punk) {
-                            punk->QueryInterface(IID_IDispatch, (void **)&app);
-                            punk->Release();
-                        }
-                        if (app && !logged) {
-                            log_msg("ctx probe: com attached (%s)",
-                                    is_p ? "KWPP.Application"
-                                         : "Kwps.Application");
-                            logged = true;
-                        }
-                    }
-                    if (!app) continue;
-                    std::string txt;
-                    ComRead r = is_p ? ppt_read_chain(app, txt, wta)
-                                     : com_read_chain(app, txt, wta);
-                    if (r == ComRead::OK) {
-                        wchar_t wt[256] = {0};
-                        HWND fh = GetForegroundWindow();
-                        if (fh) GetWindowTextW(fh, wt, 256);
-                        unsigned long long stamp = GetTickCount64();
-                        {
-                            std::lock_guard<std::mutex> lk(g_mu);
-                            g_com_text = txt;
-                            g_com_stamp = stamp;
-                            g_com_title = wt;  // 消费端指纹：标题变=切标签/切窗
-                            published = true;
-                        }
-                        // 新鲜快照已发布：若本次刷新由 commit 触发（kick 带 1），
-                        // 立刻用**这份文本**预解码（与 score 同源，避免 miss）；
-                        // 证据链判慢半拍的快照不预热（pick 不会采信它）
-                        if (take_prep_after_publish()) {
-                            bool ev_ok;
-                            {
-                                std::lock_guard<std::mutex> lk(g_mu);
-                                ev_ok = g_ev.check(txt, stamp) != ctxev::STALE;
-                            }
-                            if (ev_ok) prepare_from_published_text(txt);
-                        }
-                    } else if (r == ComRead::DEAD) {
-                        bool & logged = is_p ? logged_p : logged_w;
-                        if (logged) {
-                            log_msg("ctx probe: office app gone, "
-                                    "will re-attach");
-                            logged = false;
-                        }
-                        app->Release();
-                        app = nullptr;
-                    }
-                    // NO_DOC（文档全关/演示非文本编辑态）与 TAB_IDLE（活动
-                    // 标签非本组件）：保留附着，试另一组件
-                }
-                if (!published) {
+            if (fg == OfficeKind::NONE) {
+                {
                     std::lock_guard<std::mutex> lk(g_mu);
                     g_com_text.clear();
-                    g_com_stamp = 0;
+                    g_com_stamp = 0;  // 前台非 Office：COM 缓存即刻失效
                     g_com_title.clear();
+                    g_com_ctrl = nullptr;
                 }
+                // 离开 Office：窗口绑定对象解绑（锁外 Release——代理释放可走
+                // RPC；视图句柄再回来也会重取）
+                if (natom_win) {
+                    natom_win->Release();
+                    natom_win = nullptr;
+                    natom_hwnd = nullptr;
+                }
+                com_pending = false;
             } else {
-                std::lock_guard<std::mutex> lk(g_mu);
-                g_com_text.clear();
-                g_com_stamp = 0;  // 前台非 Office：COM 缓存即刻失效
-                g_com_title.clear();
+                std::wstring img = process_image_lower(foreground_pid());
+                Vendor vendor = vendor_of_image(img);
+                unsigned long long now_ms = GetTickCount64();
+                bool published = false;
+                auto publish = [&](const std::string & txt, HWND ctrl) {
+                    wchar_t wt[256] = {0};
+                    HWND fh = GetForegroundWindow();
+                    if (fh) GetWindowTextW(fh, wt, 256);
+                    unsigned long long stamp = GetTickCount64();
+                    {
+                        std::lock_guard<std::mutex> lk(g_mu);
+                        g_com_text = txt;
+                        g_com_stamp = stamp;
+                        g_com_title = wt;    // 消费端指纹：标题变=切标签/切窗
+                        g_com_ctrl = ctrl;   // 窗口绑定快照的字段级指纹
+                        published = true;
+                    }
+                    // 新鲜快照已发布：若本次刷新由 commit 触发（kick 带 1），
+                    // 立刻用**这份文本**预解码（与 score 同源，避免 miss）；
+                    // 证据链判慢半拍的快照不预热（pick 不会采信它）
+                    if (take_prep_after_publish()) {
+                        bool ev_ok;
+                        {
+                            std::lock_guard<std::mutex> lk(g_mu);
+                            ev_ok = g_ev.check(txt, stamp) != ctxev::STALE;
+                        }
+                        if (ev_ok) prepare_from_published_text(txt);
+                    }
+                };
+
+                // ① 文字主路：焦点文档视图窗口绑定（见 focused_writer_view）
+                HWND view =
+                    (fg == OfficeKind::WRITER) ? focused_writer_view() : nullptr;
+                if (!view && natom_win) {  // 焦点离开文档视图（对话框/任务窗格）
+                    natom_win->Release();
+                    natom_win = nullptr;
+                    natom_hwnd = nullptr;
+                }
+                if (view && natom_win && view != natom_hwnd) {
+                    natom_win->Release();
+                    natom_win = nullptr;
+                }
+                if (view && !natom_win &&
+                    !(view == natom_fail_hwnd && now_ms < natom_retry_ms)) {
+                    if (nativeom_window(view, &natom_win) && natom_win) {
+                        natom_hwnd = view;
+                        natom_fail_hwnd = nullptr;
+                        natom_backoff_ms = 2000;
+                        if (!natom_logged) {
+                            log_msg("ctx probe: com window-bound (_WwG nativeom)");
+                            natom_logged = true;
+                        }
+                    } else {
+                        // 不支持/超时：同一视图退避后再试（2s 起步逐次翻倍封顶
+                        // 30s——宿主 UI 线程卡住时每次尝试都要等满 1.5s 超时，
+                        // 不能每轮都拖线程），期间落 ROT 家族兜底
+                        natom_fail_hwnd = view;
+                        natom_retry_ms = now_ms + natom_backoff_ms;
+                        natom_backoff_ms = std::min<unsigned long long>(
+                            natom_backoff_ms * 2, 30000);
+                    }
+                }
+                if (view && natom_win) {
+                    std::string txt;
+                    ComRead r = nativeom_read(natom_win, txt);
+                    if (r == ComRead::OK) {
+                        publish(txt, view);
+                    } else if (r == ComRead::DEAD) {
+                        natom_win->Release();
+                        natom_win = nullptr;
+                        natom_hwnd = nullptr;
+                    }
+                    // NO_DOC（光标在文档头 / 视图暂无可用文档对象）→ 落 ROT
+                    // 家族兜底；非 OK 限频留痕（10s：光标停在文档头属常态）
+                    if (r != ComRead::OK && now_ms >= natom_log_ms) {
+                        natom_log_ms = now_ms + 10000;
+                        log_msg("ctx probe: com window-bound read r=%d len=%zu",
+                                (int)r, txt.size());
+                    }
+                }
+
+                // ② ROT 家族兜底（焦点不在文档视图 / 宿主不支持 NATIVEOM /
+                // 演示组件）。读序按前台进程身份：身份明确 → 只读本家——
+                // 另一家的对象不可能属于前台窗口，直接跳过（PowerPoint 与
+                // WPS 演示的「演示文稿1」同名串档由此根除）；身份未知 →
+                // 先 WPS（沿用历史读序：WPS 统一标签页前台类名恒 OpusApp，
+                // 每轮按「前台类型对位优先、另一组件兜底」读，由读链标题/
+                // 视图校验裁决哪个组件的活动文档才是当前光标处）后微软
+                //（严格身份确认）。
+                if (!published) {
+                    int fams[2];
+                    int nfams;
+                    if (vendor == Vendor::MS) {
+                        fams[0] = FAM_MS;
+                        nfams = 1;
+                    } else if (vendor == Vendor::WPS) {
+                        fams[0] = FAM_WPS;
+                        nfams = 1;
+                    } else {
+                        fams[0] = FAM_WPS;
+                        fams[1] = FAM_MS;
+                        nfams = 2;
+                    }
+                    const int order[2] = {
+                        fg == OfficeKind::PPT ? COMP_PPT : COMP_WRITER,
+                        fg == OfficeKind::PPT ? COMP_WRITER : COMP_PPT};
+                    for (int fi = 0; fi < nfams && !published; fi++) {
+                        const int f = fams[fi];
+                        const bool strict = (f == FAM_MS);
+                        RotApp & W = apps[f][COMP_WRITER];
+                        // 文字附着先行：ActiveWindow.Hwnd 的视图窗口判定是
+                        // 活动标签主信号（无文字文档时 UNKNOWN 回落名字校验）
+                        if (W.has && !W.app && now_ms >= W.retry_ms)
+                            rot_attach(W);
+                        TabActive wta = writer_tab_active(W.app);
+                        if (wta == TabActive::NO && W.app && !strict) {
+                            // 跨进程标签切换重附（2026-09-11 四轮真机定案）：
+                            // 新建文档/演示标签各起新 wps.exe、各持帧窗口，仅
+                            // 活动标签所属进程的帧可见——旧附着实例的视图
+                            // root≠前台恒 NO。实测 GetActiveObject 返回最新
+                            // 激活实例（跟随活动标签切换），重附一次即取到
+                            // 活动实例，仍 NO 才真非活动（表格标签/他应用
+                            // 前台）。GetActiveObject 微秒级，每轮至多重附一次。
+                            W.app->Release();
+                            W.app = nullptr;
+                            rot_attach(W);
+                            wta = writer_tab_active(W.app);
+                        }
+                        for (int ci = 0; ci < 2 && !published; ci++) {
+                            const int c = order[ci];
+                            RotApp & A = apps[f][c];
+                            if (!A.has) continue;
+                            if (!A.app) {
+                                if (now_ms < A.retry_ms) continue;
+                                if (!rot_attach(A)) continue;
+                                if (c == COMP_WRITER)
+                                    wta = writer_tab_active(A.app);
+                            }
+                            if (strict) {
+                                // 微软家族严格身份：应用目录 == 前台进程目录
+                                //（防 WPS 兼容模式把 Word CLSID 注册成自家
+                                // 服务器）；文字另认「活动窗口根 == 前台」硬判据
+                                bool ok = path_is_fg_dir(A.path, img) ||
+                                          (c == COMP_WRITER &&
+                                           wta == TabActive::YES);
+                                if (!ok) continue;
+                            }
+                            std::string txt;
+                            ComRead r = c == COMP_PPT
+                                            ? ppt_read_chain(A.app, txt, wta)
+                                            : com_read_chain(A.app, txt, wta);
+                            if (r == ComRead::OK) {
+                                publish(txt, nullptr);
+                            } else if (r == ComRead::DEAD) {
+                                rot_release(A);  // 宿主退出：下轮懒重附
+                            }
+                            // NO_DOC（文档全关/演示非文本编辑态）与 TAB_IDLE
+                            //（活动标签非本组件）：保留附着，试另一组件
+                        }
+                    }
+                    if (!published) {
+                        std::lock_guard<std::mutex> lk(g_mu);
+                        g_com_text.clear();
+                        g_com_stamp = 0;
+                        g_com_title.clear();
+                        g_com_ctrl = nullptr;
+                    }
+                }
+                bool any_attached = (natom_win != nullptr);
+                for (auto & fam : apps)
+                    for (auto & a : fam) any_attached = any_attached || a.app;
+                com_pending = !any_attached;
             }
-            com_pending = (fg != OfficeKind::NONE) && !app_w && !app_p;
         }
 
         // Edit/RichEdit 快通道 + UIA：先直读前台焦点 Edit/RichEdit（系统封送
@@ -1073,6 +1356,7 @@ static void edit_reset() {
         g_com_text.clear();
         g_com_stamp = 0;
         g_com_title.clear();
+        g_com_ctrl = nullptr;
         g_ed_text.clear();
         g_ed_stamp = 0;
         g_ed_pid = 0;
@@ -1097,8 +1381,9 @@ static void evidence_reject_log(const char * ch, unsigned long long now) {
 
 // lua 调用线程消费：四层上文的前三层判定（历史兜底由 lua 侧完成）。
 // 返回 true 时 text/src 有效（src = "edit" | "com" | "uia"）。
-// 次序：Edit 快通道（焦点控件指纹）→ COM（前台 Office）→ UIA。任一通道
-// 通过自身指纹后还要过证据链一致性门；被拒则继续看下一通道。
+// 次序：Edit 快通道（焦点控件指纹）→ COM（前台 Office：标题指纹 + 窗口
+// 绑定快照的视图指纹）→ UIA。任一通道通过自身指纹后还要过证据链一致性
+// 门；被拒则继续看下一通道。
 static bool pick(std::string & text, const char *& src) {
     unsigned long long now = GetTickCount64();
     const char * rejected = nullptr;
@@ -1121,13 +1406,16 @@ static bool pick(std::string & text, const char *& src) {
     if (foreground_office() != OfficeKind::NONE) {
         // 标题指纹：发布后前台标题变了（WPS 切标签/切窗即换标题）→ 旧快照
         // 属于旧标签，拒用——挡住 ≤2s 轮询间隙的串档（commit kick 会立刻
-        // 换上新标签文本）。任一侧标题取不到 → 保守放行
+        // 换上新标签文本）。任一侧标题取不到 → 保守放行。
+        // 视图指纹（窗口绑定快照）：焦点文档视图已不是快照来源视图 → 拒旧
         wchar_t t[256] = {0};
         HWND fh = GetForegroundWindow();
         bool title_ok =
             (!fh || GetWindowTextW(fh, t, 256) <= 0);
+        HWND ctrl = ctxedit::focused_control();
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_com_stamp && now - g_com_stamp <= 2500 && !g_com_text.empty() &&
+            (!g_com_ctrl || g_com_ctrl == ctrl) &&
             (title_ok || g_com_title.empty() || g_com_title == t)) {
             if (g_ev.check(g_com_text, g_com_stamp) != ctxev::STALE) {
                 text = g_com_text;
