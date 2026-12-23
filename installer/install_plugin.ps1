@@ -4,7 +4,8 @@
 # 2026-09-04 按用户定案合并为本仓库单文件，源码版动作与双版分支随之删除。
 # GUI：双击 install_plugin.bat（提权）→ **单页**（2026-09-30 用户定案：与源码版
 #   WeaselLLMSetup 尽量一致、并去掉"加/去 LLM 在另一页"的割裂）：
-#     方案接入（方案下拉）→ 总控（启用 + 模型路径 + 下载模型 + 模型状态）→ 触发条件
+#     方案接入（方案下拉）→ 总控（启用 + 下载模型 + 模型状态；模型路径框
+#     2026-12-02 起隐藏）→ 触发条件
 #     （编码匹配 + 整句模式）→ 推理规模（CPU 线程数行含『实测线程数』）→ 诊断日志 →
 #     安装（复制文件）→ 保存并生效 / 剥离 / 关闭。
 # 底色：表单 BackColor = White（2026-10-01 用户定案：**两版底色统一为白**；
@@ -57,8 +58,11 @@ $MODEL_MIN_BYTES = 100MB
 # A4（2026-11-21）：默认模型**精确体量**——下载转正与"已存在跳过"判据从
 # ≥100MB 收紧为精确值，半截下载不再溜进生产；精确判据只约束默认模型名
 # （自定义模型仍走 100MB 下限）。
-# 2026-12-02 换装 Chime BI-12L Q8_0 → 241,563,712 B
+# 2026-12-02 换装 Chime BI-12L Q4_K_M → 144,537,664 B（≈145 MB）
 $MODEL_EXPECTED_BYTES = 144537664
+# 下载日志/状态行的体量文案一律引用本值（2026-12-23 起，勿再硬编码 MB 数——
+# 曾残留旧模型时代的「397 MB」误导用户）
+$MODEL_MB = [Math]::Round($MODEL_EXPECTED_BYTES / 1e6)
 $DEFAULT_MODEL_NAME = "chime12l-q4km.gguf"
 # 模型完整性判定：missing / suspect / ok（判据见上；GUI 状态行 / 保存拦截 /
 # 下载确认 / 下载动作共用这一个口径，两版一致）
@@ -816,7 +820,7 @@ function Download-ModelAction([string]$modelPath, $Log) {
     }
     # ① 不完整文件不再被当成"已存在"（GUI 侧已确认过）：默认名体量不符 / 小于下限
     #    → 清掉重下（A4 2026-11-21：此前 ≥100MB 即跳过，半截模型直接溜进生产）
-    & $Log ("  已存在文件不完整（{0} MB，完整应为 397 MB）→ 删除后重新下载" -f [Math]::Round($sz / 1e6))
+    & $Log ("  已存在文件不完整（{0} MB，完整应为 $MODEL_MB MB）→ 删除后重新下载" -f [Math]::Round($sz / 1e6))
     Remove-Item -LiteralPath $modelPath -Force -ErrorAction SilentlyContinue
   }
   $dir = Split-Path $modelPath -Parent
@@ -836,7 +840,7 @@ function Download-ModelAction([string]$modelPath, $Log) {
     if (Test-Path $tmp) {
       $len = (Get-Item $tmp).Length
       $pct = [Math]::Min(99, [int][Math]::Floor(($len * 100) / $MODEL_EXPECTED_BYTES))
-      & $Log ("  进度: {0} MB / 397 MB（{1}%）" -f [Math]::Round($len / 1e6), $pct)
+      & $Log ("  进度: {0} MB / $MODEL_MB MB（{1}%）" -f [Math]::Round($len / 1e6), $pct)
     }
   }
   $code = $p.ExitCode
@@ -849,8 +853,8 @@ function Download-ModelAction([string]$modelPath, $Log) {
     & $Log ("  下载完成: {0} MB → {1}" -f [Math]::Round($tlen / 1e6), $modelPath)
     & $Log "完成。"
   } elseif ($code -eq 0) {
-    & $Log ("  [ERROR] 下载体量不符（{0} MB，应为 397 MB）——分片已保留，重试可续传；或手动下载: $MODEL_URL" -f [Math]::Round($tlen / 1e6))
-    throw ("模型下载体量不符（{0} MB，应为 397 MB）——重试可断点续传" -f [Math]::Round($tlen / 1e6))
+    & $Log ("  [ERROR] 下载体量不符（{0} MB，应为 $MODEL_MB MB）——分片已保留，重试可续传；或手动下载: $MODEL_URL" -f [Math]::Round($tlen / 1e6))
+    throw ("模型下载体量不符（{0} MB，应为 $MODEL_MB MB）——重试可断点续传" -f [Math]::Round($tlen / 1e6))
   } else {
     & $Log ("  [ERROR] 下载失败（curl 退出码 $code）；分片已保留，重试可续传；或手动下载: $MODEL_URL")
     throw ("模型下载失败（curl 退出码 $code）——重试可断点续传")
@@ -1237,11 +1241,13 @@ function Run-InstallerGui {
   $script:tip.ReshowDelay = 100
   $script:tip.AutoPopDelay = 30000
   $script:tip.ShowAlways = $true
-  # 说明文案（与源码版 WeaselLLMSetup **逐字对齐**，两版界面保持一致）。
+  # 说明文案（与源码版 WeaselLLMSetup **结构/键名对齐**；2026-12-23 起线程
+  # 实测一段两版口径不同、模型路径相关文案按两版各自界面写——两版措辞不再
+  # 逐字一致，改文案时对照源码版同键名提示同步语义即可）。
   # 长文案**手工断行**：WinForms ToolTip 不设最大宽度，单行会长到出屏
   # （2026-09-30 实测 code_pattern 单行 1366px 顶到屏幕边缘）。
   $tipEnabled = "总开关：开 = 加载模型参与候选重排；关 = 卸载模型释放内存。`n保存后自动重新部署生效。"
-  $tipModel = "GGUF 模型文件路径（留空 = 用户文件夹里的默认名）。`n下拉列出用户文件夹与本机 gguf_models 下的模型；`n换模型保存后会自动卸载并重载。"
+  $tipModel = "GGUF 模型文件路径（方案 llm_rerank/model_path；安装器已隐藏该输入框，`n可手改方案 yaml）。留空 = 用户文件夹里的默认名 chime12l-q4km.gguf。"
   $tipCodePat = "触发条件：编码串全串正则匹配，只有匹配上的编码才交给 LLM 重排`n（写法与 Rime speller/auto_select_pattern 一致）。`n默认 .{4} = 恰 4 码。例：`n　.{4,} 4 码以上　　.{3,4} 3~4 码`n　[abcde]{4} 指定首码　　空 = 不限制`n含 \ 的写法要用单引号，如 '\d{4}'。`n仅字词模式显示/生效；整句模式不限制输入编码（本项隐藏、不生效）。"
   $tipRebeam = "精算选重键（仅整句模式显示/生效；方案 llm_rerank/rebeam_key）：每键常规排序后后台自动 beam10 全量精算（纠错并入；独立提示条显示「计算中/精算句」，不占常规候选框）。`n就绪后按此键提交精算句；计算中按键不等待、下一键照常输入并取消旧任务。`n填单个字符（如反引号、分号）或 Rime 键名（如 grave / F9，支持 Control+grave）；默认反引号。`n显式清空 = 关闭自动精算与选重（环境变量 RIME_LLM_REBEAM=0 亦可关闭）。"
   $tipC2Tau = "第二句显示阈值（仅整句模式显示/生效；方案 sent_c2_tau）：`n第二句自身概率 p2 ≥ 阈值才显示为候选 2（否则只保留首选句）。`n范围 0-1，默认 0.01（1%）；0 = 恒显示第二句。`n低概率第二句多为束搜索边缘假设（首选句近满信时尤甚）。"
@@ -1603,19 +1609,22 @@ function Run-InstallerGui {
         # 文案长度受 $lblModelStatus(140) + $lblModelHint(480) 的**可见宽度**约束
         # （2026-10-09 实测：超长会被 Label 直接截断，末尾看不见）——改文案先量宽
         $lblModelStatus.Text = "模型可疑：仅 $mb MB"
+        # 2026-12-23 同步源码版：体量引 $MODEL_MB（旧文案残留「397 MB」）；
+        # 「浏览…」按钮 2026-12-02 起隐藏，不再指向它
         $lblModelHint.Text = $(if ([IO.Path]::GetFileName($p) -ieq $DEFAULT_MODEL_NAME) {
-          "应为 397 MB（疑似未下完）——点『下载模型』续传/重下"
+          "应为 $MODEL_MB MB（疑似未下完）——点『下载模型』续传/重下"
         } else {
-          "疑似未下完或损坏——点『下载模型』重下，或用『浏览…』换一个"
+          "疑似未下完或损坏——点『下载模型』重下，或改方案 yaml 换模型"
         })
       } else {
         $lblModelStatus.Text = "模型已就绪：$mb MB"
         $lblModelHint.Text = ""
       }
     } else {
-      # B3（2026-11-21）：缺失态提示补"下一步"链（与源码版逐字一致）
+      # B3（2026-11-21）：缺失态提示补"下一步"链（2026-12-23 起与源码版同文——
+      # 源码 12.23-1 去掉了隐藏「浏览…」的引用，指引下载模型 / 方案 yaml）
       $lblModelStatus.Text = "模型文件不存在"
-      $lblModelHint.Text = "点『下载模型』获取，或手动放到用户文件夹：$DEFAULT_MODEL_NAME"
+      $lblModelHint.Text = "点『下载模型』，或方案 yaml 配 model_path，再点『保存并生效』"
     }
   }
 
@@ -2041,7 +2050,7 @@ function Run-InstallerGui {
         $bad = $true; $why = "模型文件不存在：$mpChk"
       } elseif ((Get-ModelState $mpChk) -eq "suspect") {
         $bad = $true
-        $why = ("模型文件可疑（{0} MB，完整应为 397 MB）：$mpChk" -f [Math]::Round($fiChk.Length / 1e6))
+        $why = ("模型文件可疑（{0} MB，完整应为 $MODEL_MB MB）：$mpChk" -f [Math]::Round($fiChk.Length / 1e6))
       }
       if ($bad) {
         $ans = [System.Windows.Forms.MessageBox]::Show(
@@ -2049,7 +2058,8 @@ function Run-InstallerGui {
           "模型未就绪", [System.Windows.Forms.MessageBoxButtons]::YesNo,
           [System.Windows.Forms.MessageBoxIcon]::Warning)
         if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) {
-          $lblParamStatus.Text = "已取消保存——先点『下载模型』或『浏览…』就位模型，再保存"
+          # 2026-12-23 同步源码版：「浏览…」按钮已隐藏，不再指向它
+          $lblParamStatus.Text = "已取消保存——先点『下载模型』，或在方案 yaml 配 model_path，再保存"
           $lblParamStatus.ForeColor = $colInfo
           return
         }
@@ -2347,7 +2357,9 @@ function Run-InstallerGui {
       $len = (Get-Item $target).Length
       if ((Get-ModelState $target) -eq "suspect") {
         $isDef = [IO.Path]::GetFileName($target) -ieq $DEFAULT_MODEL_NAME
-        $why = if ($isDef) { "体量不符（{0} MB，完整模型应为 {1} MB）" -f [Math]::Round($MODEL_EXPECTED_BYTES / 1e6) } else { "只有 {0} MB（疑似未下完或损坏）" }
+        # 2026-12-23 修：{0}{1} 两个占位符只给了一个实参（且 {0} 误填期望体量）
+        # → 默认名体量不符时点『下载模型』确认弹框直接抛 FormatException
+        $why = if ($isDef) { "体量不符（{0} MB，完整模型应为 {1} MB）" -f [Math]::Round($len / 1e6), $MODEL_MB } else { "只有 {0} MB（疑似未下完或损坏）" }
         $ans = [System.Windows.Forms.MessageBox]::Show(
           ("目标路径已有模型文件但" + $why + "：`n{1}`n`n删除它并重新下载？" -f [Math]::Round($len / 1e6), $target),
           "模型文件可疑", [System.Windows.Forms.MessageBoxButtons]::YesNo,
