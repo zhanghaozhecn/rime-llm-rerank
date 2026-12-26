@@ -1990,10 +1990,14 @@ bool Beam::RunLocked(const std::string &code,
   }
   std::vector<std::pair<std::string, CacheState>> new_states;
   int dbg_rows = 0, dbg_hits = 0, dbg_miss = 0;
+  // 状态扩展查表（2026-12-25，与源码版同构）：smap 提到位置循环可见——窗口内
+  // 新展开的子假设也按 (pos,tseq) 查上一键状态表（见循环内 xpos 段）。dbg_x_*
+  // 为只读计数。
+  int dbg_x_pos = 0, dbg_x_full = 0, dbg_x_hit = 0, dbg_x_miss = 0;
+  std::unordered_map<std::string, const CacheState *> smap;
 
   if (reused) {
     // 状态索引：上一轮末 8 位置已 decode 的 (pos,text) → KV seq + logits。
-    std::unordered_map<std::string, const CacheState *> smap;
     smap.reserve(cache.states.size() * 2 + 1);
     for (const auto &st : cache.states) smap.emplace(st.first, &st.second);
     beam_log("beam: cache states=%zu out_src=%zu", cache.states.size(),
@@ -2145,6 +2149,16 @@ bool Beam::RunLocked(const std::string &code,
     return ids;
   };
 
+    // 状态扩展查表（2026-12-25，缺省开；RIME_LLM_STATE_EXT=0 回到只对冻结区重放
+    // 查表）：缓存状态原先只对「冻结区重放」查表，窗口内新展开的子假设从不
+    // 复用 → 相邻键约 6 成解码位置重复 decode。现按 (pos,tseq) 查上一键状态表，
+    // 全命中即跳过该位置的 decode（PruneSeqs 已保活这些 seq）。
+    // ⚠ 不是位级不变：缓存行与新 decode 行数值不等价——repack 核按批行数分发
+    // （>3 行 gemm / 其余 gemv），父链 KV 也随上游批形状漂移。源码版 wx1000
+    // 质量门：每键 decode 调用 −47%，整句 SER 7.5%→7.8%（净 −3/1000，本底 ±2），
+    // 用户接受（2026-12-25）。全有或全无：只挂一部分会改变其余行的批形状。
+    static const int state_ext = env_int("RIME_LLM_STATE_EXT", 1, 0, 1);
+
   for (int pos = start_pos; pos <= n; pos++) {
     if (s.cancel && s.cancel->load()) return false;
     if (s.has_deadline && std::chrono::steady_clock::now() > s.deadline)
@@ -2278,6 +2292,32 @@ bool Beam::RunLocked(const std::string &code,
     }
 
     int m = (int)active.size();  // seq 分配压缩后可能变小（池耗尽丢弃）
+    int xunc = 0, xhit = 0;
+    std::vector<std::pair<int, const CacheState *>> xfound;
+    if (!smap.empty()) {
+      for (int i = 0; i < m; i++) {
+        if (active[(size_t)i].state_seq >= 0) continue;
+        xunc++;
+        auto it = smap.find(state_key(pos, active[(size_t)i].tseq));
+        if (it != smap.end()) xfound.emplace_back(i, it->second);
+      }
+      xhit = (int)xfound.size();
+    }
+    const bool xall = xunc > 0 && xhit == xunc;
+    if (state_ext && xall) {
+      for (const auto &f : xfound) {
+        active[(size_t)f.first].state_seq = f.second->seq;
+        active[(size_t)f.first].state_logits = &f.second->logits;
+      }
+    }
+    if (xunc > 0) {
+      dbg_x_pos++;
+      dbg_x_hit += xhit;
+      dbg_x_miss += xunc - xhit;
+      if (xall) dbg_x_full++;
+    }
+    beam_log("beam: xpos=%d m=%d uncached=%d xhit=%d xmiss=%d", pos, m, xunc,
+             xhit, xunc - xhit);
     std::vector<int> seq((size_t)m, -1);
     std::vector<int> logit_row((size_t)m, -1);
     std::vector<const float *> rowptr((size_t)m, nullptr);
@@ -2832,11 +2872,13 @@ bool Beam::RunLocked(const std::string &code,
                         j ? "," : "", top.pdelta[j]);
       }
       beam_log("beam: code='%s' n=%d used_ext=%d sents=%zu top='%s' conf=%d/%d "
-               "pfx='%s' pfull=%.3f rows=%d hits=%d miss=%d delta=[%s] %.1fms",
+               "pfx='%s' pfull=%.3f rows=%d hits=%d miss=%d delta=[%s] %.1fms "
+               "xhit=%d xmiss=%d xfull=%d/%d",
                code.c_str(), n, (int)used_external, out->sentences.size(),
                out->sentences.empty() ? "" : out->sentences[0].text.c_str(),
                conf_steps, out->n_tokens, out->prefix.c_str(), p_full, dbg_rows,
-               dbg_hits, dbg_miss, dbuf, out->ms);
+               dbg_hits, dbg_miss, dbuf, out->ms, dbg_x_hit, dbg_x_miss,
+               dbg_x_full, dbg_x_pos);
       if (!out->words.empty()) {
         std::string ws;
         for (size_t i = 0; i < out->words.size() && i < 8; i++) {
